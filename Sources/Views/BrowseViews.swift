@@ -1,16 +1,22 @@
 import SwiftUI
 
 struct RootView: View {
+    @State private var selection = 1   // 0 Live, 1 Following, 2 Games, 3 Search
+
     var body: some View {
-        TabView {
+        TabView(selection: $selection) {
             LiveView()
                 .tabItem { Label("Live", systemImage: "dot.radiowaves.left.and.right") }
+                .tag(0)
             FollowingView()
                 .tabItem { Label("Following", systemImage: "heart") }
+                .tag(1)
             GamesView()
                 .tabItem { Label("Games", systemImage: "gamecontroller") }
+                .tag(2)
             SearchView()
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
+                .tag(3)
         }
     }
 }
