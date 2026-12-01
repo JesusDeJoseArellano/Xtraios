@@ -21,6 +21,10 @@ struct ChatMessage: Identifiable {
     let color: Color
     let parts: [ChatPart]
     let isAction: Bool
+    /// When Twitch received the message (tmi-sent-ts). Used to line chat up with the video.
+    var sentAt: Date? = nil
+    /// When this app received it, so nothing is held forever if clocks disagree.
+    var receivedAt = Date()
 }
 
 extension Color {
@@ -43,6 +47,16 @@ final class ChatClient: ObservableObject {
     @Published private(set) var status = "Connecting to chat…"
     @Published private(set) var emoteCount = 0
     @Published private(set) var emoteSummary = ""
+    /// How far chat is being held back to match the video, in seconds (nil = not syncing).
+    @Published private(set) var syncDelay: Double?
+
+    /// Returns the broadcast time of the frame on screen (AVPlayerItem.currentDate(), from the
+    /// stream's #EXT-X-PROGRAM-DATE-TIME tags). When set, each message is shown only once the
+    /// video reaches the moment it was sent, so chat matches what you're watching.
+    var videoClock: (() -> Date?)?
+    /// Safety net: never hold a message longer than this (e.g. video paused or clocks disagree).
+    private let maxHold: TimeInterval = 90
+    private var connectedAt = Date()
 
     private var loadTask: Task<Void, Never>?
     private var task: URLSessionWebSocketTask?
@@ -65,6 +79,7 @@ final class ChatClient: ObservableObject {
     func connect(login: String, userId: String?) {
         stop()
         stopped = false
+        connectedAt = Date()
         channel = login.lowercased()
         messages = []
         emoteCount = 0
@@ -142,8 +157,24 @@ final class ChatClient: ObservableObject {
 
     private func flush() {
         guard !buffer.isEmpty else { return }
-        messages.append(contentsOf: buffer)
-        buffer.removeAll()
+        let now = Date()
+        let videoTime = videoClock?()
+        if let videoTime { syncDelay = max(0, now.timeIntervalSince(videoTime)) } else { syncDelay = nil }
+        // The video is still starting: wait briefly for it rather than racing ahead of it.
+        // (If the stream never reports a time, chat falls back to showing messages right away.)
+        if videoClock != nil, videoTime == nil, now.timeIntervalSince(connectedAt) < 15 { return }
+
+        // Release messages, oldest first, once the video has reached the moment they were sent.
+        var ready = 0
+        for m in buffer {
+            let reached = videoTime == nil || m.sentAt == nil || m.sentAt! <= videoTime!
+            let heldTooLong = now.timeIntervalSince(m.receivedAt) > maxHold
+            guard reached || heldTooLong else { break }
+            ready += 1
+        }
+        guard ready > 0 else { return }
+        messages.append(contentsOf: buffer.prefix(ready))
+        buffer.removeFirst(ready)
         if messages.count > maxMessages {
             messages.removeFirst(messages.count - maxMessages)
         }
@@ -213,7 +244,8 @@ final class ChatClient: ObservableObject {
             author: author,
             color: color,
             parts: buildParts(text: text, emoteTag: tags["emotes"] ?? ""),
-            isAction: isAction
+            isAction: isAction,
+            sentAt: Double(tags["tmi-sent-ts"] ?? "").map { Date(timeIntervalSince1970: $0 / 1000) }
         ))
     }
 
