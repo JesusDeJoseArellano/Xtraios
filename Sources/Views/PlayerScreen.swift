@@ -179,7 +179,17 @@ struct PlayerScreen: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var showControls = true
     @State private var showChat = false
-    private let chatPanelWidth: CGFloat = 320
+    @State private var editingChat = false
+    @State private var dragOrigin: CGPoint?
+    @State private var sizeOrigin: CGSize?
+    // Chat overlay layout, remembered between launches. x/y: 0 = left/top, 1 = right/bottom.
+    @AppStorage("chat.x") private var chatX = 1.0
+    @AppStorage("chat.y") private var chatY = 1.0
+    @AppStorage("chat.w") private var chatW = 0.30   // fraction of screen width
+    @AppStorage("chat.h") private var chatH = 0.60   // fraction of screen height
+    @AppStorage("chat.text") private var chatText = 1   // 0 small, 1 medium, 2 large
+    private let insetX: CGFloat = 50
+    private let insetY: CGFloat = 16
     @State private var hideTask: Task<Void, Never>?
 
     init(request: PlaybackRequest) {
@@ -210,16 +220,9 @@ struct PlayerScreen: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: .topLeading) {
                 if isLandscapePhone && showChat && model.request.kind == .live {
-                    // Transparent chat drawn over the video; taps pass through to the video.
-                    ChatView(chat: model.chat, overlay: true)
-                        .environment(\.colorScheme, .dark)
-                        .shadow(color: .black.opacity(0.9), radius: 2, x: 0, y: 0)
-                        .frame(width: chatPanelWidth, height: geo.size.height * 0.6)
-                        .padding(.trailing, 28)
-                        .padding(.bottom, 56)
-                        .allowsHitTesting(false)
+                    chatPanel(in: geo.size)
                 }
             }
         }
@@ -232,6 +235,103 @@ struct PlayerScreen: View {
         .task { await model.start() }
         .onAppear { scheduleHide() }
         .onDisappear { model.stop() }
+    }
+
+    private func clamp(_ v: Double, _ lo: Double, _ hi: Double) -> Double { min(max(v, lo), hi) }
+
+    private var chatTextSize: DynamicTypeSize {
+        switch chatText {
+        case 0: return .small
+        case 2: return .xxxLarge
+        default: return .large
+        }
+    }
+
+    @ViewBuilder
+    private func chatPanel(in size: CGSize) -> some View {
+        let pw = size.width * chatW
+        let ph = size.height * chatH
+        let rangeW = max(size.width - 2 * insetX - pw, 1)
+        let rangeH = max(size.height - 2 * insetY - ph, 1)
+        let ox = insetX + rangeW * chatX
+        let oy = insetY + rangeH * chatY
+
+        ZStack(alignment: .bottomTrailing) {
+            ChatView(chat: model.chat, overlay: true)
+                .environment(\.colorScheme, .dark)
+                .environment(\.dynamicTypeSize, chatTextSize)
+                .shadow(color: .black.opacity(0.9), radius: 2, x: 0, y: 0)
+                .allowsHitTesting(false)
+
+            if editingChat {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                    .foregroundColor(.white)
+                    .background(Color.black.opacity(0.25))
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.footnote.weight(.bold))
+                    .foregroundColor(.black)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(Color.white))
+                    .padding(4)
+                    .gesture(
+                        DragGesture()
+                            .onChanged { g in
+                                let start = sizeOrigin ?? CGSize(width: chatW, height: chatH)
+                                sizeOrigin = start
+                                chatW = clamp(start.width + g.translation.width / size.width, 0.15, 0.7)
+                                chatH = clamp(start.height + g.translation.height / size.height, 0.2, 0.9)
+                            }
+                            .onEnded { _ in sizeOrigin = nil }
+                    )
+            }
+        }
+        .frame(width: pw, height: ph)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture()
+                .onChanged { g in
+                    guard editingChat else { return }
+                    let start = dragOrigin ?? CGPoint(x: chatX, y: chatY)
+                    dragOrigin = start
+                    chatX = clamp(start.x + g.translation.width / rangeW, 0, 1)
+                    chatY = clamp(start.y + g.translation.height / rangeH, 0, 1)
+                }
+                .onEnded { _ in dragOrigin = nil },
+            including: editingChat ? .all : .subviews
+        )
+        .allowsHitTesting(editingChat)
+        .offset(x: ox, y: oy)
+    }
+
+    private var chatMenu: some View {
+        Menu {
+            Button(editingChat ? "Done adjusting" : "Drag & resize") { editingChat.toggle() }
+            Menu("Position") {
+                Button("Top left") { chatX = 0; chatY = 0 }
+                Button("Top") { chatX = 0.5; chatY = 0 }
+                Button("Top right") { chatX = 1; chatY = 0 }
+                Button("Left") { chatX = 0; chatY = 0.5 }
+                Button("Center") { chatX = 0.5; chatY = 0.5 }
+                Button("Right") { chatX = 1; chatY = 0.5 }
+                Button("Bottom left") { chatX = 0; chatY = 1 }
+                Button("Bottom") { chatX = 0.5; chatY = 1 }
+                Button("Bottom right") { chatX = 1; chatY = 1 }
+            }
+            Menu("Box size") {
+                Button("Small") { chatW = 0.22; chatH = 0.40 }
+                Button("Medium") { chatW = 0.30; chatH = 0.60 }
+                Button("Large") { chatW = 0.42; chatH = 0.80 }
+            }
+            Menu("Text size") {
+                Button("Small") { chatText = 0 }
+                Button("Medium") { chatText = 1 }
+                Button("Large") { chatText = 2 }
+            }
+            Button("Reset") { chatX = 1; chatY = 1; chatW = 0.30; chatH = 0.60; chatText = 1 }
+        } label: {
+            Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
+        }
     }
 
     private var playerArea: some View {
@@ -274,7 +374,7 @@ struct PlayerScreen: View {
 
     private func scheduleHide() {
         hideTask?.cancel()
-        guard showControls else { return }
+        guard showControls, !editingChat else { return }
         hideTask = Task {
             try? await Task.sleep(nanoseconds: 3_500_000_000)
             if Task.isCancelled { return }
@@ -327,6 +427,7 @@ struct PlayerScreen: View {
                         } label: {
                             Image(systemName: showChat ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
                         }
+                        if showChat { chatMenu }
                     }
                     if model.pip != nil {
                         Button { model.togglePiP() } label: {
