@@ -94,13 +94,15 @@ struct PlayerOptionsSheet: View {
     private func qualityRow(_ title: String, checked: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
-                Text(title).foregroundStyle(.primary)
+                Text(title)
                 Spacer()
                 if checked {
-                    Image(systemName: "checkmark").foregroundStyle(.tint)
+                    Image(systemName: "checkmark")
                 }
             }
+            .contentShape(Rectangle())
         }
+        .foregroundColor(.primary)
     }
 }
 
@@ -167,11 +169,13 @@ struct CaptionsView: View {
             dismiss()
         } label: {
             HStack {
-                Text(title).foregroundStyle(.primary)
+                Text(title)
                 Spacer()
-                if checked { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                if checked { Image(systemName: "checkmark") }
             }
+            .contentShape(Rectangle())
         }
+        .foregroundColor(.primary)
     }
 }
 
