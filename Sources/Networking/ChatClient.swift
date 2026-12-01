@@ -25,6 +25,8 @@ struct ChatMessage: Identifiable {
     var sentAt: Date? = nil
     /// When this app received it, so nothing is held forever if clocks disagree.
     var receivedAt = Date()
+    /// Twitch's message id (IRC "id" tag).
+    var twitchId: String? = nil
 }
 
 extension Color {
@@ -63,6 +65,8 @@ final class ChatClient: ObservableObject {
     private var receiveTask: Task<Void, Never>?
     private var flushTask: Task<Void, Never>?
     private var buffer: [ChatMessage] = []
+    /// Message ids already shown from history, so the live copy isn't shown twice.
+    private var historyIds: Set<String> = []
     private var thirdParty: [String: EmoteInfo] = [:]
     var hasKEKW: Bool { thirdParty["KEKW"] != nil }
     private var channel = ""
@@ -85,8 +89,11 @@ final class ChatClient: ObservableObject {
         emoteCount = 0
         status = "Loading emotes…"
 
-        // Load emotes first so the very first messages already show them.
+        // Load emotes and recent chat history at the same time; emotes first so even the
+        // first messages show them.
+        let login = channel
         loadTask = Task { [weak self] in
+            async let history = Self.recentMessages(login)
             let map = await EmoteService.shared.emotes(channelId: userId)
             guard let self = self, !Task.isCancelled, !self.stopped else { return }
             self.thirdParty = map
@@ -94,6 +101,21 @@ final class ChatClient: ObservableObject {
             self.emoteSummary = await EmoteService.shared.summary
             self.status = "Connecting to chat…"
             self.open()
+
+            // Live chat is held back to match the video (~15–20 s behind live), so without
+            // history the chat would sit empty that long after joining.
+            let lines = await history
+            guard !Task.isCancelled, !self.stopped else { return }
+            var old: [ChatMessage] = []
+            for line in lines {
+                if let m = self.message(fromPrivmsg: line) {
+                    if let id = m.twitchId { self.historyIds.insert(id) }
+                    old.append(m)
+                }
+            }
+            // Anything live that already arrived and is also in the history: keep one copy.
+            self.buffer.removeAll { m in m.twitchId.map { self.historyIds.contains($0) } ?? false }
+            self.buffer.insert(contentsOf: old, at: 0)
 
             self.flushTask = Task { [weak self] in
                 while !Task.isCancelled {
@@ -115,6 +137,21 @@ final class ChatClient: ObservableObject {
         receiveTask = nil
         flushTask = nil
         buffer.removeAll()
+        historyIds.removeAll()
+    }
+
+    /// The channel's last messages from recent-messages.robotty.de (the service Chatterino uses),
+    /// as raw IRC lines. Empty if it's unreachable.
+    private static func recentMessages(_ login: String) async -> [String] {
+        guard let url = URL(string: "https://recent-messages.robotty.de/api/v2/recent-messages/\(login)?limit=100") else { return [] }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 6
+        req.setValue("XtraiOS/0.1", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let lines = obj["messages"] as? [String] else { return [] }
+        return lines.filter { $0.contains(" PRIVMSG #") }
     }
 
     // MARK: - Socket
@@ -172,7 +209,10 @@ final class ChatClient: ObservableObject {
             guard reached || heldTooLong else { break }
             ready += 1
         }
-        guard ready > 0 else { return }
+        guard ready > 0 else {
+            if messages.isEmpty { status = "Syncing chat with the video…" }
+            return
+        }
         messages.append(contentsOf: buffer.prefix(ready))
         buffer.removeFirst(ready)
         if messages.count > maxMessages {
@@ -193,18 +233,19 @@ final class ChatClient: ObservableObject {
                 send("PONG :tmi.twitch.tv")
             } else if line.contains(" JOIN #") || line.contains(" ROOMSTATE ") {
                 status = "Connected. Waiting for messages…"
-            } else if line.contains(" PRIVMSG #") {
-                parsePrivmsg(line)
+            } else if line.contains(" PRIVMSG #"), let m = message(fromPrivmsg: line) {
+                if let id = m.twitchId, historyIds.contains(id) { continue }
+                buffer.append(m)
             }
         }
     }
 
-    private func parsePrivmsg(_ raw: String) {
+    private func message(fromPrivmsg raw: String) -> ChatMessage? {
         var line = Substring(raw)
         var tags: [String: String] = [:]
 
         if line.hasPrefix("@") {
-            guard let sp = line.firstIndex(of: " ") else { return }
+            guard let sp = line.firstIndex(of: " ") else { return nil }
             let tagString = line[line.index(after: line.startIndex)..<sp]
             for pair in tagString.split(separator: ";") {
                 let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
@@ -213,10 +254,10 @@ final class ChatClient: ObservableObject {
             line = line[line.index(after: sp)...]
         }
 
-        guard line.hasPrefix(":"), let sp1 = line.firstIndex(of: " ") else { return }
+        guard line.hasPrefix(":"), let sp1 = line.firstIndex(of: " ") else { return nil }
         let prefix = line[line.index(after: line.startIndex)..<sp1]
         let rest = line[line.index(after: sp1)...]
-        guard rest.hasPrefix("PRIVMSG"), let marker = rest.range(of: " :") else { return }
+        guard rest.hasPrefix("PRIVMSG"), let marker = rest.range(of: " :") else { return nil }
 
         var text = String(rest[marker.upperBound...])
         let nick = prefix.split(separator: "!").first.map(String.init) ?? ""
@@ -240,13 +281,14 @@ final class ChatClient: ObservableObject {
             color = Self.fallbackColors[idx]
         }
 
-        buffer.append(ChatMessage(
+        return ChatMessage(
             author: author,
             color: color,
             parts: buildParts(text: text, emoteTag: tags["emotes"] ?? ""),
             isAction: isAction,
-            sentAt: Double(tags["tmi-sent-ts"] ?? "").map { Date(timeIntervalSince1970: $0 / 1000) }
-        ))
+            sentAt: Double(tags["tmi-sent-ts"] ?? "").map { Date(timeIntervalSince1970: $0 / 1000) },
+            twitchId: tags["id"]
+        )
     }
 
     private func buildParts(text: String, emoteTag: String) -> [ChatPart] {
