@@ -154,6 +154,131 @@ final class ChatClient: ObservableObject {
         return lines.filter { $0.contains(" PRIVMSG #") }
     }
 
+    // MARK: - VOD replay
+
+    /// Comments fetched but not shown yet, with their position in the video (seconds).
+    private var replayPending: [(offset: Double, message: ChatMessage)] = []
+    private var replayCursor: String?
+    private var replayHasNext = false
+    /// Position of the last comment fetched so far.
+    private var replayFetchedUntil: Double = 0
+    /// Ids of comments already queued, since pages can overlap.
+    private var replayIds: Set<String> = []
+
+    /// Replays a VOD's chat in step with the video. `position` returns the current playback
+    /// position in seconds (nil while there is no video). Seeking is detected from jumps in it.
+    func replay(videoId: String, position: @escaping () -> Double?) {
+        stop()
+        stopped = false
+        messages = []
+        syncDelay = nil
+        emoteCount = 0
+        status = "Loading emotes…"
+
+        loadTask = Task { [weak self] in
+            let ownerId = await TwitchAPI.shared.videoOwnerId(id: videoId)
+            let map = await EmoteService.shared.emotes(channelId: ownerId)
+            guard let self = self, !Task.isCancelled, !self.stopped else { return }
+            self.thirdParty = map
+            self.emoteCount = map.count
+            self.emoteSummary = await EmoteService.shared.summary
+            self.status = "Loading chat replay…"
+
+            var last: Double?
+            while !Task.isCancelled, !self.stopped {
+                if let now = position() {
+                    // First run, a seek backwards, or a jump forward past normal playback.
+                    if last == nil || now < last! - 2 || now > last! + 20 {
+                        await self.reloadReplay(videoId: videoId, at: now)
+                    }
+                    last = now
+                    self.releaseReplay(upTo: now)
+                    // Keep about a minute of chat fetched ahead of the video.
+                    if self.replayHasNext, self.replayFetchedUntil - now < 60 {
+                        await self.fetchReplayPage(videoId: videoId, offset: nil)
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+        }
+    }
+
+    private func reloadReplay(videoId: String, at seconds: Double) async {
+        messages = []
+        replayPending = []
+        replayIds = []
+        replayCursor = nil
+        replayHasNext = false
+        replayFetchedUntil = seconds
+        // Start a little earlier so the chat isn't empty right after a seek.
+        await fetchReplayPage(videoId: videoId, offset: Int(max(0, seconds - 30)))
+    }
+
+    private func fetchReplayPage(videoId: String, offset: Int?) async {
+        do {
+            let page = try await TwitchAPI.shared.videoComments(
+                videoId: videoId, offset: offset, cursor: offset == nil ? replayCursor : nil)
+            guard !stopped else { return }
+            for node in page.comments {
+                guard let item = replayMessage(from: node) else { continue }
+                if let id = item.message.twitchId {
+                    guard replayIds.insert(id).inserted else { continue }
+                }
+                replayPending.append(item)
+                replayFetchedUntil = max(replayFetchedUntil, item.offset)
+            }
+            replayCursor = page.cursor
+            replayHasNext = page.hasNextPage && page.cursor != nil
+            if messages.isEmpty && replayPending.isEmpty {
+                status = page.hasNextPage ? "Waiting for messages…" : "No chat messages here."
+            }
+        } catch {
+            replayHasNext = false
+            if messages.isEmpty { status = "Chat replay unavailable: \(error.localizedDescription)" }
+        }
+    }
+
+    private func releaseReplay(upTo seconds: Double) {
+        let ready = replayPending.prefix { $0.offset <= seconds }.count
+        guard ready > 0 else { return }
+        messages.append(contentsOf: replayPending.prefix(ready).map(\.message))
+        replayPending.removeFirst(ready)
+        if messages.count > maxMessages {
+            messages.removeFirst(messages.count - maxMessages)
+        }
+    }
+
+    private func replayMessage(from node: [String: Any]) -> (offset: Double, message: ChatMessage)? {
+        guard let offset = (node["contentOffsetSeconds"] as? NSNumber)?.doubleValue,
+              let msg = node["message"] as? [String: Any] else { return nil }
+        let commenter = node["commenter"] as? [String: Any]
+        let author = (commenter?["displayName"] as? String)
+            ?? (commenter?["login"] as? String) ?? "unknown"
+
+        let color: Color
+        if let hex = msg["userColor"] as? String, let c = Color(hex: hex) {
+            color = c
+        } else {
+            color = Self.fallbackColors[abs(author.hashValue) % Self.fallbackColors.count]
+        }
+
+        var parts: [ChatPart] = []
+        for fragment in msg["fragments"] as? [[String: Any]] ?? [] {
+            let text = fragment["text"] as? String ?? ""
+            if let emote = fragment["emote"] as? [String: Any],
+               let id = emote["emoteID"] as? String,
+               let url = URL(string: "https://static-cdn.jtvnw.net/emoticons/v2/\(id)/default/dark/2.0") {
+                parts.append(.emote(ChatEmote(name: text, url: url, aspect: 1)))
+            } else {
+                appendWords(text, to: &parts)
+            }
+        }
+
+        let sentAt = (node["createdAt"] as? String).flatMap { PlaylistStitcher.date($0) }
+        return (offset, ChatMessage(author: author, color: color, parts: parts, isAction: false,
+                                    sentAt: sentAt, twitchId: node["id"] as? String))
+    }
+
     // MARK: - Socket
 
     private func open() {
@@ -316,31 +441,7 @@ final class ChatClient: ObservableObject {
         }
 
         var parts: [ChatPart] = []
-        func addText(_ str: String) {
-            for w in str.split(whereSeparator: \.isWhitespace) {
-                // Chat clients append invisible characters to dodge Twitch's duplicate-message
-                // filter ("KEKW \u{E0000}"). Strip them so emotes still match and nothing blank shows.
-                var clean = String.UnicodeScalarView()
-                clean.append(contentsOf: w.unicodeScalars.filter { !Self.invisible.contains($0.value) })
-                let word = String(clean)
-                if word.isEmpty { continue }
-                if let info = thirdParty[word] {
-                    // FFZ "effect" emotes (ffzSpin, ffzRainbow…) are instructions for FFZ's own
-                    // renderer, not pictures; FFZ hides them, so do the same.
-                    if info.hidden { continue }
-                    let emote = ChatEmote(name: word, url: info.url, aspect: info.aspect)
-                    // Zero-width emotes sit on top of the emote right before them.
-                    if info.zeroWidth, case .emote(var base)? = parts.last {
-                        base.overlays.append(emote)
-                        parts[parts.count - 1] = .emote(base)
-                    } else {
-                        parts.append(.emote(emote))
-                    }
-                } else {
-                    parts.append(.word(word))
-                }
-            }
-        }
+        func addText(_ str: String) { appendWords(str, to: &parts) }
 
         var pos = 0
         for r in ranges {
@@ -357,5 +458,32 @@ final class ChatClient: ObservableObject {
             addText(slice(pos..<scalars.count))
         }
         return parts
+    }
+
+    /// Splits plain text into words and third-party (7TV/BTTV/FFZ) emotes.
+    private func appendWords(_ str: String, to parts: inout [ChatPart]) {
+        for w in str.split(whereSeparator: \.isWhitespace) {
+            // Chat clients append invisible characters to dodge Twitch's duplicate-message
+            // filter ("KEKW \u{E0000}"). Strip them so emotes still match and nothing blank shows.
+            var clean = String.UnicodeScalarView()
+            clean.append(contentsOf: w.unicodeScalars.filter { !Self.invisible.contains($0.value) })
+            let word = String(clean)
+            if word.isEmpty { continue }
+            if let info = thirdParty[word] {
+                // FFZ "effect" emotes (ffzSpin, ffzRainbow…) are instructions for FFZ's own
+                // renderer, not pictures; FFZ hides them, so do the same.
+                if info.hidden { continue }
+                let emote = ChatEmote(name: word, url: info.url, aspect: info.aspect)
+                // Zero-width emotes sit on top of the emote right before them.
+                if info.zeroWidth, case .emote(var base)? = parts.last {
+                    base.overlays.append(emote)
+                    parts[parts.count - 1] = .emote(base)
+                } else {
+                    parts.append(.emote(emote))
+                }
+            } else {
+                parts.append(.word(word))
+            }
+        }
     }
 }

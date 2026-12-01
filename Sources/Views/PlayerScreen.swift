@@ -189,6 +189,7 @@ final class PlayerModel: ObservableObject {
                 let url = try await api.vodMasterURL(id: request.id)
                 master = url
                 play(url)
+                startReplayChat()
                 qualities = (try? await api.variants(master: url)) ?? []
             case .clip:
                 let list = try await api.clipQualities(slug: request.id)
@@ -224,6 +225,9 @@ final class PlayerModel: ObservableObject {
             player.seek(to: resumeAt)
         }
     }
+
+    /// Live streams have live chat; VODs have chat replay. Clips have none.
+    var hasChat: Bool { request.kind != .clip }
 
     /// The selectable video qualities (audio-only has its own switch).
     var adFilterActive: Bool { proxy != nil }
@@ -353,6 +357,15 @@ final class PlayerModel: ObservableObject {
         }
     }
 
+    /// VOD chat replay, following the playback position (so seeking moves the chat too).
+    private func startReplayChat() {
+        chat.replay(videoId: request.id) { [weak self] in
+            guard let self, self.player.currentItem != nil else { return nil }
+            let t = self.player.currentTime()
+            return t.isNumeric ? t.seconds : nil
+        }
+    }
+
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .moviePlayback)
@@ -410,7 +423,7 @@ struct PlayerScreen: View {
                 if !isLandscapePhone || model.chatOnly {
                     infoBar
                     Divider()
-                    if model.request.kind == .live {
+                    if model.hasChat {
                         ChatView(chat: model.chat)
                             .environment(\.dynamicTypeSize, chatTextSize)
                     } else {
@@ -420,7 +433,7 @@ struct PlayerScreen: View {
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .overlay(alignment: .topLeading) {
-                if isLandscapePhone && showChat && model.request.kind == .live && !model.chatOnly {
+                if isLandscapePhone && showChat && model.hasChat && !model.chatOnly {
                     chatPanel(in: geo.size)
                 }
             }
@@ -667,7 +680,7 @@ struct PlayerScreen: View {
                             Image(systemName: "gearshape")
                         }
                     }
-                    if isLandscapePhone && model.request.kind == .live {
+                    if isLandscapePhone && model.hasChat {
                         Button {
                             withAnimation(.easeInOut(duration: 0.2)) { showChat.toggle() }
                             scheduleHide()

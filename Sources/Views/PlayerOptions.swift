@@ -13,7 +13,7 @@ struct PlayerOptionsSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if model.request.kind == .live {
+                if model.hasChat {
                     Section {
                         NavigationLink {
                             ChatSettingsView()

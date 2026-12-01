@@ -52,6 +52,33 @@ final class TwitchAPI {
         throw APIError.malformed
     }
 
+    /// A GQL persisted query (an operation Twitch's own site uses, referenced by its hash).
+    func gqlPersisted(_ operation: String, hash: String, variables: [String: Any]) async throws -> [String: Any] {
+        var req = URLRequest(url: URL(string: "https://gql.twitch.tv/gql")!)
+        req.httpMethod = "POST"
+        req.setValue(clientId, forHTTPHeaderField: "Client-ID")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "operationName": operation,
+            "variables": variables,
+            "extensions": ["persistedQuery": ["version": 1, "sha256Hash": hash]],
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, resp) = try await session.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw APIError.http(http.statusCode)
+        }
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw APIError.malformed
+        }
+        if let errs = root["errors"] as? [[String: Any]], let m = errs.first?["message"] as? String {
+            throw APIError.graphQL(m)
+        }
+        if let d = root["data"] as? [String: Any] { return d }
+        throw APIError.malformed
+    }
+
     private func vars(first: Int, after: String?) -> [String: Any] {
         var v: [String: Any] = ["first": first]
         if let after = after { v["after"] = after }
@@ -304,6 +331,66 @@ final class TwitchAPI {
               let (mdata, _) = try? await session.data(from: mediaURL),
               let mtext = String(data: mdata, encoding: .utf8) else { return false }
         return !mtext.contains("stitched")
+    }
+
+    // MARK: - VOD chat replay
+
+    struct VodCommentPage {
+        /// Comment nodes, oldest first.
+        let comments: [[String: Any]]
+        /// Cursor of the last comment, for the next page.
+        let cursor: String?
+        let hasNextPage: Bool
+    }
+
+    /// The channel id of a VOD's owner (for loading the channel's 7TV/BTTV/FFZ emotes).
+    func videoOwnerId(id: String) async -> String? {
+        let q = "query($id: ID!) { video(id: $id) { owner { id } } }"
+        guard let d = try? await gql(q, variables: ["id": id]) else { return nil }
+        return ((d["video"] as? [String: Any])?["owner"] as? [String: Any])?["id"] as? String
+    }
+
+    /// One page of a VOD's chat, starting at `offset` seconds into the video, or continuing
+    /// after `cursor` (from the previous page). Pass one of the two.
+    func videoComments(videoId: String, offset: Int?, cursor: String?) async throws -> VodCommentPage {
+        var v: [String: Any] = ["videoID": videoId]
+        if let cursor { v["cursor"] = cursor } else { v["contentOffsetSeconds"] = max(0, offset ?? 0) }
+
+        let d: [String: Any]
+        do {
+            // The operation Twitch's web player uses (also what TwitchDownloader uses).
+            d = try await gqlPersisted("VideoCommentsByOffsetOrCursor",
+                                       hash: "b70a3591ff0f4e0313d126c6a1502d79a1c02baebb288227c582044aa76adf6a",
+                                       variables: v)
+        } catch {
+            // Fallback: the same data through a plain query.
+            let q = """
+            query($id: ID!, $offset: Int, $after: Cursor) {
+              video(id: $id) {
+                comments(contentOffsetSeconds: $offset, after: $after) {
+                  edges { cursor node {
+                    id contentOffsetSeconds createdAt
+                    commenter { login displayName }
+                    message { userColor fragments { text emote { emoteID } } }
+                  } }
+                  pageInfo { hasNextPage }
+                }
+              }
+            }
+            """
+            var qv: [String: Any] = ["id": videoId]
+            if let cursor { qv["after"] = cursor } else { qv["offset"] = max(0, offset ?? 0) }
+            d = try await gql(q, variables: qv)
+        }
+
+        let comments = (d["video"] as? [String: Any])?["comments"] as? [String: Any]
+        let edges = comments?["edges"] as? [[String: Any]] ?? []
+        let page = comments?["pageInfo"] as? [String: Any]
+        return VodCommentPage(
+            comments: edges.compactMap { $0["node"] as? [String: Any] },
+            cursor: edges.last?["cursor"] as? String,
+            hasNextPage: page?["hasNextPage"] as? Bool ?? false
+        )
     }
 
     func vodMasterURL(id: String) async throws -> URL {
