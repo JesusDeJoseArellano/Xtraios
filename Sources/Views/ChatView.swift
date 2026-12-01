@@ -128,7 +128,7 @@ struct ChatView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("BTTV/FFZ/7TV emotes loaded: \(chat.emoteCount)")
+            Text("build 3 · emotes loaded: \(chat.emoteCount) · KEKW: \(chat.hasKEKW ? "yes" : "no")")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
