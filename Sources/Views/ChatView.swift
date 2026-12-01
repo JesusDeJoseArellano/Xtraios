@@ -1,161 +1,140 @@
 import SwiftUI
-import ImageIO
 
-/// Wraps its children left-to-right and onto new lines, like inline text.
+/// Lays out children left-to-right and wraps onto new lines like inline text.
+/// Items in a row are centered vertically, so emotes line up with the words beside them.
 struct FlowLayout: Layout {
     var spacing: CGFloat = 4
+    var lineSpacing: CGFloat = 2
+
+    private struct Row {
+        var items: [(index: Int, size: CGSize)] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var usedWidth: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > 0 && x + size.width > maxWidth {
-                x = 0
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
-            usedWidth = max(usedWidth, x - spacing)
-        }
-        return CGSize(width: usedWidth, height: y + rowHeight)
+        let rows = makeRows(maxWidth: proposal.width ?? .infinity, subviews: subviews)
+        let width = rows.map(\.width).max() ?? 0
+        let height = rows.map(\.height).reduce(0, +) + lineSpacing * CGFloat(max(rows.count - 1, 0))
+        return CGSize(width: width, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX
         var y = bounds.minY
-        var rowHeight: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + size.width > bounds.maxX {
-                x = bounds.minX
-                y += rowHeight + spacing
-                rowHeight = 0
+        for row in makeRows(maxWidth: bounds.width, subviews: subviews) {
+            var x = bounds.minX
+            for item in row.items {
+                subviews[item.index].place(
+                    at: CGPoint(x: x, y: y + (row.height - item.size.height) / 2),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(item.size)
+                )
+                x += item.size.width + spacing
             }
-            subview.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(size))
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
+            y += row.height + lineSpacing
         }
     }
-}
 
-@MainActor
-final class EmoteStats: ObservableObject {
-    static let shared = EmoteStats()
-    @Published var ok = 0
-    @Published var failed = 0
-    @Published var lastError = ""
-}
-
-/// Downloads emote images and decodes them, including animated WebP/GIF.
-enum EmoteLoader {
-    private static let cache = NSCache<NSURL, UIImage>()
-
-    /// Original format first (keeps animation), then static fallbacks.
-    private static func candidates(for url: URL) -> [URL] {
-        let s = url.absoluteString
-        guard s.hasSuffix(".webp") else { return [url] }
-        let base = String(s.dropLast(5))
-        return [url] + [base + ".png", base + ".gif"].compactMap { URL(string: $0) }
-    }
-
-    static func load(_ url: URL) async -> UIImage? {
-        if let hit = cache.object(forKey: url as NSURL) { return hit }
-        var lastProblem = ""
-        for candidate in candidates(for: url) {
-            var request = URLRequest(url: candidate)
-            request.timeoutInterval = 10
-            request.setValue("XtraiOS/0.1", forHTTPHeaderField: "User-Agent")
-            do {
-                let (data, response) = try await URLSession.shared.data(for: request)
-                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                guard code == 200 else { lastProblem = "HTTP \(code) \(candidate.lastPathComponent)"; continue }
-                guard let image = decode(data) else { lastProblem = "decode \(candidate.lastPathComponent)"; continue }
-                cache.setObject(image, forKey: url as NSURL)
-                await MainActor.run { EmoteStats.shared.ok += 1 }
-                return image
-            } catch {
-                if (error as? URLError)?.code == .cancelled { return nil }
-                lastProblem = (error as NSError).localizedDescription
+    private func makeRows(maxWidth: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = []
+        var row = Row()
+        for (i, subview) in subviews.enumerated() {
+            var size = subview.sizeThatFits(.unspecified)
+            if size.width > maxWidth {
+                // A link or long word wider than the chat: let it wrap inside itself.
+                size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
             }
+            if !row.items.isEmpty && row.width + spacing + size.width > maxWidth {
+                rows.append(row)
+                row = Row()
+            }
+            row.width += (row.items.isEmpty ? 0 : spacing) + size.width
+            row.height = max(row.height, size.height)
+            row.items.append((i, size))
         }
-        let problem = lastProblem
-        await MainActor.run {
-            EmoteStats.shared.failed += 1
-            EmoteStats.shared.lastError = problem
-        }
-        return nil
-    }
-
-    private static func decode(_ data: Data) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return UIImage(data: data) }
-        let count = CGImageSourceGetCount(source)
-        if count <= 1 { return UIImage(data: data) }
-        var frames: [UIImage] = []
-        var total = 0.0
-        for i in 0..<min(count, 80) {
-            guard let cg = CGImageSourceCreateImageAtIndex(source, i, nil) else { continue }
-            frames.append(UIImage(cgImage: cg))
-            total += frameDelay(source, i)
-        }
-        if frames.count <= 1 { return frames.first ?? UIImage(data: data) }
-        return UIImage.animatedImage(with: frames, duration: max(total, 0.1))
-    }
-
-    private static func frameDelay(_ source: CGImageSource, _ index: Int) -> Double {
-        guard let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] else { return 0.1 }
-        for dictKey in [kCGImagePropertyWebPDictionary, kCGImagePropertyGIFDictionary] {
-            guard let dict = props[dictKey] as? [CFString: Any] else { continue }
-            let unclamped = dict[kCGImagePropertyWebPUnclampedDelayTime] ?? dict[kCGImagePropertyGIFUnclampedDelayTime]
-            let clamped = dict[kCGImagePropertyWebPDelayTime] ?? dict[kCGImagePropertyGIFDelayTime]
-            if let d = (unclamped as? Double) ?? (clamped as? Double), d > 0 { return max(d, 0.02) }
-        }
-        return 0.1
+        if !row.items.isEmpty { rows.append(row) }
+        return rows
     }
 }
 
+/// SwiftUI's Image can't play animated images; UIImageView can.
 struct AnimatedImageView: UIViewRepresentable {
     let image: UIImage
 
     func makeUIView(context: Context) -> UIImageView {
         let v = UIImageView()
         v.contentMode = .scaleAspectFit
-        v.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Let SwiftUI's .frame decide the size, not the image's pixel size.
+        for axis in [NSLayoutConstraint.Axis.horizontal, .vertical] {
+            v.setContentHuggingPriority(.defaultLow, for: axis)
+            v.setContentCompressionResistancePriority(.defaultLow, for: axis)
+        }
         return v
     }
 
     func updateUIView(_ view: UIImageView, context: Context) {
-        if view.image !== image { view.image = image }
+        if view.image !== image {
+            view.image = image
+            if image.images != nil { view.startAnimating() }
+        }
     }
 }
 
+/// One emote, plus any zero-width emotes stacked on top of it.
 struct EmoteImage: View {
-    let url: URL
+    let emote: ChatEmote
+    let height: CGFloat
+
+    var body: some View {
+        EmoteLayer(name: emote.name, url: emote.url, aspect: emote.aspect, height: height)
+            .overlay {
+                ForEach(Array(emote.overlays.enumerated()), id: \.offset) { _, o in
+                    EmoteLayer(name: o.name, url: o.url, aspect: o.aspect, height: height)
+                        .fixedSize()
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(([emote.name] + emote.overlays.map(\.name)).joined(separator: " "))
+    }
+}
+
+private struct EmoteLayer: View {
     let name: String
+    let url: URL
+    let aspect: CGFloat?
+    let height: CGFloat
     @State private var image: UIImage?
     @State private var failed = false
 
+    init(name: String, url: URL, aspect: CGFloat?, height: CGFloat) {
+        self.name = name
+        self.url = url
+        self.aspect = aspect
+        self.height = height
+        // Already downloaded? Show it in the very first frame: no blank flash, no row resize.
+        _image = State(initialValue: EmoteLoader.cached(url))
+    }
+
+    private var width: CGFloat {
+        let ratio = image.map { $0.size.height > 0 ? $0.size.width / $0.size.height : 1 } ?? aspect ?? 1
+        return height * min(max(ratio, 0.25), 6)
+    }
+
     var body: some View {
         Group {
-            if let image = image {
-                let ratio = image.size.height > 0 ? image.size.width / image.size.height : 1
+            if let image {
                 AnimatedImageView(image: image)
-                    .frame(width: 22 * min(max(ratio, 0.5), 4), height: 22)
+                    .frame(width: width, height: height)
             } else if failed {
                 Text(name).font(.footnote).foregroundColor(.orange)
             } else {
-                Color.clear.frame(width: 22, height: 22)
+                // Reserve the emote's real size so the line doesn't jump when it loads.
+                Color.clear.frame(width: width, height: height)
             }
         }
         .task(id: url) {
-            if let loaded = await EmoteLoader.load(url) {
+            guard image == nil else { return }
+            if let loaded = await EmoteLoader.shared.load(url) {
                 image = loaded
             } else if !Task.isCancelled {
                 failed = true
@@ -166,6 +145,8 @@ struct EmoteImage: View {
 
 struct ChatRow: View {
     let message: ChatMessage
+    /// Emotes follow the user's text size setting.
+    @ScaledMetric(relativeTo: .footnote) private var emoteHeight: CGFloat = 24
 
     var body: some View {
         FlowLayout(spacing: 4) {
@@ -178,8 +159,8 @@ struct ChatRow: View {
                     Text(word)
                         .font(.footnote)
                         .italic(message.isAction)
-                case .emote(let url, let name):
-                    EmoteImage(url: url, name: name)
+                case .emote(let emote):
+                    EmoteImage(emote: emote, height: emoteHeight)
                 }
             }
         }
@@ -195,7 +176,7 @@ struct ChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             if !overlay {
-                Text("build 5 · emotes \(chat.emoteCount) (\(chat.emoteSummary)) · images ok \(stats.ok) failed \(stats.failed) \(stats.lastError)")
+                Text("build 7 · emotes \(chat.emoteCount) (\(chat.emoteSummary)) · images ok \(stats.ok) failed \(stats.failed) \(stats.lastError)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
