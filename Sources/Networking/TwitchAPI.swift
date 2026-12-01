@@ -402,7 +402,9 @@ final class TwitchAPI {
             URLQueryItem(name: "playlist_include_framerate", value: "true"),
             URLQueryItem(name: "reassignments_supported", value: "true"),
             URLQueryItem(name: "sig", value: sig),
-            URLQueryItem(name: "supported_codecs", value: "avc1"),
+            // 1440p+ (Enhanced Broadcasting) is HEVC-only; every iPhone since the 7 decodes HEVC in hardware.
+            // AV1 is left out: only the newest iPhones can decode it.
+            URLQueryItem(name: "supported_codecs", value: "h265,h264"),
             URLQueryItem(name: "token", value: token),
         ]
         guard let url = c.url else { throw APIError.malformed }
