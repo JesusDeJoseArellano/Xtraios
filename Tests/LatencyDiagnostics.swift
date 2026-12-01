@@ -6,35 +6,45 @@ import AVFoundation
 final class LatencyDiagnostics: XCTestCase {
     func log(_ s: String) { print("DIAG: " + s) }
 
-    func test0_rawPlaylist() async throws {
-        let top = try await TwitchAPI.shared.topStreams(first: 1, after: nil)
-        let s = top.items[0]
-        let master = try await TwitchAPI.shared.liveMasterURL(login: s.login)
-        let variants = try await TwitchAPI.shared.variants(master: master)
-        guard let v = variants.first(where: { $0.id.hasPrefix("720") }) ?? variants.first else { return }
-        let (data, _) = try await URLSession.shared.data(from: v.url)
-        let text = String(decoding: data, as: UTF8.self)
-        let lines = text.components(separatedBy: "\n")
-        log("media playlist for \(s.login) \(v.id): \(lines.count) lines")
-        for l in lines.prefix(12) { log("  " + String(l.prefix(160))) }
-        log("  …")
-        for l in lines.suffix(10) { log("  " + String(l.prefix(160))) }
-        let pdts = lines.filter { $0.hasPrefix("#EXT-X-PROGRAM-DATE-TIME:") }.compactMap { PlaylistStitcher.date(String($0.dropFirst(25))) }
-        if let last = pdts.last { log(String(format: "newest segment starts %.1fs ago", Date().timeIntervalSince(last))) }
-    }
-
-    func test1_baseline() async throws {
+    func measure(_ label: String, lowLatency: Bool, offset: Double?) async throws {
+        UserDefaults.standard.set(lowLatency, forKey: "player.lowLatency")
+        PlayerSettings.liveOffset = offset
         let top = try await TwitchAPI.shared.topStreams(first: 1, after: nil)
         let m = PlayerModel(request: top.items[0].request)
         await m.start()
-        for t in stride(from: 5, through: 45, by: 5) {
-            try await Task.sleep(nanoseconds: 5_000_000_000)
+        var lats: [Double] = []
+        var lastDate: Date?
+        var backJumps = 0, frozen = 0
+        for t in stride(from: 3, through: 60, by: 3) {
+            try await Task.sleep(nanoseconds: 3_000_000_000)
             let item = m.player.currentItem
-            let lat = item?.currentDate().map { Date().timeIntervalSince($0) } ?? -1
-            log(String(format: "baseline t=%02d latency=%.1fs stalls=%d recommendedOffset=%.1f", t, lat,
-                       item?.accessLog()?.events.last?.numberOfStalls ?? -1,
-                       item?.recommendedTimeOffsetFromLive.seconds ?? -1))
+            let d = item?.currentDate()
+            let lat = d.map { Date().timeIntervalSince($0) } ?? -1
+            if t > 10 { lats.append(lat) }
+            if let d, let l = lastDate {
+                let dd = d.timeIntervalSince(l)
+                if dd < -0.3 { backJumps += 1 }
+                if abs(dd) < 0.3 { frozen += 1 }
+            }
+            lastDate = d
+            if t % 12 == 0 {
+                let err = item?.errorLog()?.events.last
+                log(String(format: "[%@] t=%02d latency=%.1fs chatSync=%@ stalls=%d err=%@", label, t, lat,
+                           m.chat.syncDelay.map { String(format: "%.1f", $0) } ?? "nil",
+                           item?.accessLog()?.events.last?.numberOfStalls ?? -1,
+                           err.map { "\($0.errorStatusCode) \(($0.errorComment ?? "").prefix(80))" } ?? "none"))
+            }
         }
+        let avg = lats.reduce(0, +) / Double(max(lats.count, 1))
+        log(String(format: "SUMMARY [%@] avg latency %.1fs (min %.1f max %.1f) stalls=%d backJumps=%d frozenTicks=%d",
+                   label, avg, lats.min() ?? 0, lats.max() ?? 0,
+                   m.player.currentItem?.accessLog()?.events.last?.numberOfStalls ?? -1, backJumps, frozen))
         m.stop()
+        UserDefaults.standard.removeObject(forKey: "player.lowLatency")
+        PlayerSettings.liveOffset = nil
     }
+
+    func test1_off() async throws { try await measure("off", lowLatency: false, offset: nil) }
+    func test2_on() async throws { try await measure("low latency", lowLatency: true, offset: nil) }
+    func test3_onOffset4() async throws { try await measure("low latency + 4s offset", lowLatency: true, offset: 4) }
 }

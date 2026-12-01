@@ -32,6 +32,17 @@ struct PlayerLayerView: UIViewRepresentable {
     }
 }
 
+// MARK: - Settings
+
+enum PlayerSettings {
+    /// Low Latency (Options): play closer to live. On by default.
+    static var lowLatency: Bool {
+        UserDefaults.standard.object(forKey: "player.lowLatency") as? Bool ?? true
+    }
+    /// How far behind the live edge to play when Low Latency is on (nil = AVPlayer's choice).
+    nonisolated(unsafe) static var liveOffset: Double? = nil
+}
+
 // MARK: - Model
 
 @MainActor
@@ -272,7 +283,12 @@ final class PlayerModel: ObservableObject {
     }
 
     private func play(_ url: URL) {
-        player.replaceCurrentItem(with: AVPlayerItem(url: url))
+        let item = AVPlayerItem(url: url)
+        if request.kind == .live, PlayerSettings.lowLatency, let offset = PlayerSettings.liveOffset {
+            item.automaticallyPreservesTimeOffsetFromLive = true
+            item.configuredTimeOffsetFromLive = CMTime(seconds: offset, preferredTimescale: 600)
+        }
+        player.replaceCurrentItem(with: item)
         player.play()
         captionOptions = []
         selectedCaption = nil
