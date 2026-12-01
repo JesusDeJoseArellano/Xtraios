@@ -1,0 +1,244 @@
+import SwiftUI
+import AVFoundation
+
+// MARK: - Options sheet (modeled on the Twitch app's player options)
+
+struct PlayerOptionsSheet: View {
+    @ObservedObject var model: PlayerModel
+    @AppStorage("player.videoStats") private var videoStats = false
+    @AppStorage("player.adStats") private var adStats = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if model.request.kind == .live {
+                    Section {
+                        NavigationLink {
+                            ChatSettingsView()
+                        } label: {
+                            Label("Chat Settings", systemImage: "gearshape")
+                        }
+                    }
+                }
+
+                if !model.videoQualities.isEmpty {
+                    Section("Video & Audio Options") {
+                        if model.request.kind != .clip {
+                            qualityRow(model.autoDescription,
+                                       checked: model.selected == nil && !model.audioOnly && !model.chatOnly) {
+                                model.select(nil)
+                            }
+                        }
+                        ForEach(model.videoQualities) { q in
+                            qualityRow(q.name,
+                                       checked: model.selected?.id == q.id && !model.audioOnly && !model.chatOnly) {
+                                model.select(q)
+                            }
+                        }
+                    }
+                }
+
+                Section("Viewing Options") {
+                    if model.request.kind == .live {
+                        Toggle("Chat Only", isOn: Binding(
+                            get: { model.chatOnly },
+                            set: { model.setChatOnly($0) }))
+                    }
+                    if model.audioQuality != nil {
+                        Toggle("Audio Only", isOn: Binding(
+                            get: { model.audioOnly },
+                            set: { model.setAudioOnly($0) }))
+                    }
+                    NavigationLink {
+                        CaptionsView(model: model)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Closed Captions")
+                            Text(model.selectedCaption?.displayName ?? "Off")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Toggle("Video Stats", isOn: $videoStats)
+                    if model.request.kind == .live {
+                        Toggle("Ad Stats", isOn: $adStats)
+                    }
+                }
+
+                Section("External Playback Options") {
+                    Toggle(isOn: Binding(
+                        get: { model.backgroundAudio },
+                        set: { model.backgroundAudio = $0 })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Background Audio")
+                            Text("When the device's Lock or Home button is pressed, automatically switch to Audio-Only mode and continue playback in the background.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Options")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func qualityRow(_ title: String, checked: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                if checked {
+                    Image(systemName: "checkmark").foregroundStyle(.tint)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Chat settings
+
+struct ChatSettingsView: View {
+    @AppStorage("chat.text") private var chatText = 1   // 0 small, 1 medium, 2 large
+    @AppStorage("chat.timestamps") private var timestamps = false
+    @AppStorage("chat.animatedEmotes") private var animatedEmotes = true
+    @AppStorage("chat.statusLine") private var statusLine = true
+
+    var body: some View {
+        List {
+            Section("Text Size") {
+                Picker("Text Size", selection: $chatText) {
+                    Text("Small").tag(0)
+                    Text("Medium").tag(1)
+                    Text("Large").tag(2)
+                }
+                .pickerStyle(.segmented)
+            }
+            Section {
+                Toggle("Show Timestamps", isOn: $timestamps)
+                Toggle("Animated Emotes", isOn: $animatedEmotes)
+            }
+            Section {
+                Toggle("Show Status Line", isOn: $statusLine)
+            } footer: {
+                Text("The small line above chat with sync and emote loading details.")
+            }
+        }
+        .navigationTitle("Chat Settings")
+    }
+}
+
+// MARK: - Closed captions
+
+struct CaptionsView: View {
+    @ObservedObject var model: PlayerModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        List {
+            if model.captionOptions.isEmpty {
+                Section {
+                    Text("Off").foregroundStyle(.secondary)
+                } footer: {
+                    Text("This stream doesn't include captions.")
+                }
+            } else {
+                row("Off", checked: model.selectedCaption == nil) { model.selectCaption(nil) }
+                ForEach(model.captionOptions, id: \.self) { option in
+                    row(option.displayName, checked: model.selectedCaption == option) { model.selectCaption(option) }
+                }
+            }
+        }
+        .navigationTitle("Closed Captions")
+        .task { await model.refreshCaptions() }
+    }
+
+    private func row(_ title: String, checked: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            dismiss()
+        } label: {
+            HStack {
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                if checked { Image(systemName: "checkmark").foregroundStyle(.tint) }
+            }
+        }
+    }
+}
+
+// MARK: - Stats overlays
+
+struct PlayerStatsOverlay: View {
+    @ObservedObject var model: PlayerModel
+    let showVideo: Bool
+    let showAds: Bool
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            VStack(alignment: .leading, spacing: 6) {
+                if showVideo { panel(videoLines) }
+                if showAds { panel(adLines) }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func panel(_ lines: [(String, String)]) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            ForEach(lines, id: \.0) { line in
+                HStack(spacing: 6) {
+                    Text(line.0).foregroundStyle(.white.opacity(0.7))
+                    Text(line.1).foregroundStyle(.white)
+                }
+            }
+        }
+        .font(.system(size: 10, design: .monospaced))
+        .padding(6)
+        .background(Color.black.opacity(0.65))
+        .cornerRadius(6)
+    }
+
+    private var videoLines: [(String, String)] {
+        let item = model.player.currentItem
+        let event = item?.accessLog()?.events.last
+        let size = item?.presentationSize ?? .zero
+        var lines: [(String, String)] = []
+        lines.append(("Resolution", size.height > 0 ? "\(Int(size.width))×\(Int(size.height))" : "—"))
+        lines.append(("Quality", model.audioOnly ? "Audio only" : (model.selected?.name ?? "Auto")))
+        if let e = event, e.indicatedBitrate > 0 {
+            lines.append(("Bitrate", String(format: "%.0f kbps", e.indicatedBitrate / 1000)))
+        }
+        if let e = event, e.observedBitrate > 0 {
+            lines.append(("Bandwidth", String(format: "%.1f Mbps", e.observedBitrate / 1_000_000)))
+        }
+        if let item, let range = item.loadedTimeRanges.last?.timeRangeValue {
+            let ahead = range.end.seconds - item.currentTime().seconds
+            if ahead.isFinite { lines.append(("Buffer", String(format: "%.1f s", max(0, ahead)))) }
+        }
+        if model.request.kind == .live, let date = item?.currentDate() {
+            lines.append(("Latency", String(format: "%.1f s", max(0, Date().timeIntervalSince(date)))))
+        }
+        if let e = event {
+            lines.append(("Dropped frames", "\(max(0, e.numberOfDroppedVideoFrames))"))
+            lines.append(("Stalls", "\(max(0, e.numberOfStalls))"))
+        }
+        return lines
+    }
+
+    private var adLines: [(String, String)] {
+        [
+            ("Ad blocking", !model.adFilterActive ? "off" : (model.blockingAds ? "blocking now" : "on")),
+            ("Ad-free stream", model.adFreeToken.map { $0 ? "yes" : "no (ads filtered)" } ?? "—"),
+            ("Ad breaks blocked", "\(model.adBreaksBlocked)"),
+        ]
+    }
+}

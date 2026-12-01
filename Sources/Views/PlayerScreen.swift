@@ -10,7 +10,8 @@ final class PlayerUIView: UIView {
 }
 
 struct PlayerLayerView: UIViewRepresentable {
-    let player: AVPlayer
+    /// nil detaches the video layer, which lets audio keep playing in the background.
+    let player: AVPlayer?
     let onPiPReady: (AVPictureInPictureController) -> Void
 
     func makeUIView(context: Context) -> PlayerUIView {
@@ -46,7 +47,25 @@ final class PlayerModel: ObservableObject {
     @Published var blockingAds = false
     @Published var isPlaying = false
     @Published var notice: String?
-    @Published var pip: AVPictureInPictureController?
+    @Published var pip: AVPictureInPictureController? {
+        didSet { applyPiPPolicy() }
+    }
+
+    // Options sheet
+    @Published private(set) var chatOnly = false
+    @Published private(set) var audioOnly = false
+    /// Video layer detached while the app is in the background (Background Audio).
+    @Published private(set) var videoDetached = false
+    @Published private(set) var adFreeToken: Bool?
+    @Published private(set) var adBreaksBlocked = 0
+    @Published private(set) var captionOptions: [AVMediaSelectionOption] = []
+    @Published private(set) var selectedCaption: AVMediaSelectionOption?
+    private var captionGroup: AVMediaSelectionGroup?
+    private var switchedToAudioForBackground = false
+    var backgroundAudio: Bool {
+        get { UserDefaults.standard.bool(forKey: "player.backgroundAudio") }
+        set { UserDefaults.standard.set(newValue, forKey: "player.backgroundAudio"); applyPiPPolicy(); objectWillChange.send() }
+    }
     private var cancellables = Set<AnyCancellable>()
 
     private var master: URL?
@@ -94,9 +113,14 @@ final class PlayerModel: ObservableObject {
             case .live:
                 let result = try await api.liveMasterURLAdFree(login: request.id)
                 let url = result.url
+                adFreeToken = result.adFree
                 let filter = AdFilterProxy(login: request.id)
                 filter.onBlockingChange = { [weak self] value in
-                    Task { @MainActor in self?.blockingAds = value }
+                    Task { @MainActor in
+                        guard let self else { return }
+                        if value && !self.blockingAds { self.adBreaksBlocked += 1 }
+                        self.blockingAds = value
+                    }
                 }
                 if await filter.start() {
                     proxy = filter
@@ -131,13 +155,112 @@ final class PlayerModel: ObservableObject {
     }
 
     func select(_ quality: Quality?) {
-        guard let target = quality?.url ?? master else { return }
         selected = quality
+        audioOnly = false
+        chatOnly = false
+        reloadSelected()
+    }
+
+    /// Plays the chosen quality (or Auto), keeping the position for VODs.
+    private func reloadSelected() {
+        guard let target = selected?.url ?? master else { return }
+        switchTo(target)
+    }
+
+    private func switchTo(_ url: URL) {
         let resumeAt = player.currentTime()
-        play(target)
-        if request.kind != .live {
+        play(url)
+        if request.kind != .live, resumeAt.isValid, resumeAt.seconds > 0 {
             player.seek(to: resumeAt)
         }
+    }
+
+    /// The selectable video qualities (audio-only has its own switch).
+    var adFilterActive: Bool { proxy != nil }
+
+    var videoQualities: [Quality] { qualities.filter { $0.id != "audio_only" } }
+    var audioQuality: Quality? { qualities.first { $0.id == "audio_only" } }
+
+    /// What Auto is currently showing, e.g. "720p60" → shown as "Auto (720p)".
+    var autoDescription: String {
+        let h = Int(player.currentItem?.presentationSize.height ?? 0)
+        return h > 0 ? "Auto (\(h)p)" : "Auto"
+    }
+
+    // MARK: Options
+
+    func setAudioOnly(_ on: Bool) {
+        guard on != audioOnly else { return }
+        if on {
+            guard let audio = audioQuality else { return }
+            chatOnly = false
+            audioOnly = true
+            switchTo(audio.url)
+        } else {
+            audioOnly = false
+            reloadSelected()
+        }
+    }
+
+    /// Stops the video (and its data use) and keeps chat running. Chat is no longer held
+    /// back to match the video while it's off.
+    func setChatOnly(_ on: Bool) {
+        guard on != chatOnly else { return }
+        chatOnly = on
+        if on {
+            audioOnly = false
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+        } else {
+            reloadSelected()
+        }
+    }
+
+    func selectCaption(_ option: AVMediaSelectionOption?) {
+        guard let item = player.currentItem, let group = captionGroup else { return }
+        item.select(option, in: group)
+        selectedCaption = option
+    }
+
+    /// Reads which caption tracks the current stream offers (most Twitch streams have none).
+    func refreshCaptions() async {
+        guard let asset = player.currentItem?.asset,
+              let group = try? await asset.loadMediaSelectionGroup(for: .legible) else {
+            captionGroup = nil; captionOptions = []; return
+        }
+        captionGroup = group
+        captionOptions = group.options
+        selectedCaption = player.currentItem?.currentMediaSelection.selectedMediaOption(in: group)
+    }
+
+    // MARK: Background audio
+
+    /// With Background Audio on, leaving the app keeps the stream playing as audio:
+    /// the video layer is detached (iOS would otherwise pause it) and the stream switches
+    /// to its audio-only version to save data. Coming back restores the video.
+    func enteredBackground() {
+        guard backgroundAudio, !chatOnly, player.timeControlStatus != .paused,
+              pip?.isPictureInPictureActive != true else { return }
+        videoDetached = true
+        if !audioOnly, let audio = audioQuality {
+            switchedToAudioForBackground = true
+            switchTo(audio.url)
+        }
+        player.play()
+    }
+
+    func enteredForeground() {
+        guard videoDetached else { return }
+        videoDetached = false
+        if switchedToAudioForBackground {
+            switchedToAudioForBackground = false
+            reloadSelected()
+        }
+    }
+
+    private func applyPiPPolicy() {
+        // Background Audio replaces automatic Picture in Picture when leaving the app.
+        pip?.canStartPictureInPictureAutomaticallyFromInline = !backgroundAudio
     }
 
     func stop() {
@@ -151,6 +274,12 @@ final class PlayerModel: ObservableObject {
     private func play(_ url: URL) {
         player.replaceCurrentItem(with: AVPlayerItem(url: url))
         player.play()
+        captionOptions = []
+        selectedCaption = nil
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            await self?.refreshCaptions()
+        }
     }
 
     private func startChat() {
@@ -162,7 +291,10 @@ final class PlayerModel: ObservableObject {
                 id = (try? await api.userId(login: login)) ?? nil
             }
             // Hold each chat message until the video shows the moment it was sent.
-            chat.videoClock = { [weak self] in self?.player.currentItem?.currentDate() }
+            chat.videoClock = { [weak self] in
+                guard let self, !self.chatOnly else { return nil }
+                return self.player.currentItem?.currentDate()
+            }
             chat.connect(login: login, userId: id)
         }
     }
@@ -190,6 +322,10 @@ struct PlayerScreen: View {
     @AppStorage("chat.w") private var chatW = 0.30   // fraction of screen width
     @AppStorage("chat.h") private var chatH = 0.60   // fraction of screen height
     @AppStorage("chat.text") private var chatText = 1   // 0 small, 1 medium, 2 large
+    @AppStorage("player.videoStats") private var videoStats = false
+    @AppStorage("player.adStats") private var adStats = false
+    @State private var showOptions = false
+    @Environment(\.scenePhase) private var scenePhase
     private let insetX: CGFloat = 50
     private let insetY: CGFloat = 16
     @State private var hideTask: Task<Void, Never>?
@@ -205,17 +341,22 @@ struct PlayerScreen: View {
         // (rotating into fullscreen used to destroy it and break playback).
         GeometryReader { geo in
             VStack(alignment: .leading, spacing: 0) {
-                playerArea
-                    .frame(
-                        width: geo.size.width,
-                        height: isLandscapePhone ? geo.size.height : geo.size.width * 9 / 16
-                    )
-                    .background(Color.black)
-                if !isLandscapePhone {
+                if model.chatOnly {
+                    chatOnlyBar
+                } else {
+                    playerArea
+                        .frame(
+                            width: geo.size.width,
+                            height: isLandscapePhone ? geo.size.height : geo.size.width * 9 / 16
+                        )
+                        .background(Color.black)
+                }
+                if !isLandscapePhone || model.chatOnly {
                     infoBar
                     Divider()
                     if model.request.kind == .live {
                         ChatView(chat: model.chat)
+                            .environment(\.dynamicTypeSize, chatTextSize)
                     } else {
                         Spacer()
                     }
@@ -223,9 +364,22 @@ struct PlayerScreen: View {
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .overlay(alignment: .topLeading) {
-                if isLandscapePhone && showChat && model.request.kind == .live {
+                if isLandscapePhone && showChat && model.request.kind == .live && !model.chatOnly {
                     chatPanel(in: geo.size)
                 }
+            }
+        }
+        .sheet(isPresented: $showOptions) {
+            PlayerOptionsSheet(model: model)
+        }
+        .onChange(of: model.chatOnly) { on in
+            if on && isLandscapePhone { model.setOrientation(landscape: false) }
+        }
+        .onChange(of: scenePhase) { phase in
+            switch phase {
+            case .background: model.enteredBackground()
+            case .active: model.enteredForeground()
+            default: break
             }
         }
         .ignoresSafeArea(.container, edges: isLandscapePhone ? .all : [])
@@ -336,11 +490,29 @@ struct PlayerScreen: View {
         }
     }
 
+    private var chatOnlyBar: some View {
+        HStack {
+            Label("Chat only", systemImage: "bubble.left.and.bubble.right.fill")
+                .font(.footnote.weight(.semibold))
+            Spacer()
+            Button("Resume video") { model.setChatOnly(false) }
+                .font(.footnote.weight(.semibold))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color(.secondarySystemBackground))
+    }
+
     private var playerArea: some View {
         ZStack {
             Color.black
-            PlayerLayerView(player: model.player) { pip in DispatchQueue.main.async { model.pip = pip } }
+            PlayerLayerView(player: model.videoDetached ? nil : model.player) { pip in DispatchQueue.main.async { model.pip = pip } }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if model.audioOnly {
+                Label("Audio only", systemImage: "speaker.wave.2.fill")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(.white.opacity(0.85))
+            }
             if model.isLoading {
                 ProgressView().tint(.white)
             }
@@ -363,6 +535,11 @@ struct PlayerScreen: View {
                     .cornerRadius(6)
                     .frame(maxHeight: .infinity, alignment: .top)
                     .padding(.top, 8)
+            }
+            if videoStats || (adStats && model.request.kind == .live) {
+                PlayerStatsOverlay(model: model, showVideo: videoStats, showAds: adStats && model.request.kind == .live)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(isLandscapePhone ? 16 : 8)
             }
             if showControls { controls }
         }
@@ -410,16 +587,9 @@ struct PlayerScreen: View {
                         }
                     }
                     Spacer()
-                    if isLandscapePhone && !model.qualities.isEmpty {
-                        Menu {
-                            if model.request.kind != .clip {
-                                Button("Auto") { model.select(nil) }
-                            }
-                            ForEach(model.qualities) { quality in
-                                Button(quality.name) { model.select(quality) }
-                            }
-                        } label: {
-                            Image(systemName: "slider.horizontal.3")
+                    if isLandscapePhone {
+                        Button { showOptions = true } label: {
+                            Image(systemName: "gearshape")
                         }
                     }
                     if isLandscapePhone && model.request.kind == .live {
@@ -485,18 +655,9 @@ struct PlayerScreen: View {
                 )
             }
 
-            if !model.qualities.isEmpty {
-                Menu {
-                    if model.request.kind != .clip {
-                        Button("Auto") { model.select(nil) }
-                    }
-                    ForEach(model.qualities) { quality in
-                        Button(quality.name) { model.select(quality) }
-                    }
-                } label: {
-                    Label(model.selected?.name ?? "Auto", systemImage: "slider.horizontal.3")
-                        .font(.footnote)
-                }
+            Button { showOptions = true } label: {
+                Label(model.audioOnly ? "Audio" : (model.selected?.name ?? "Auto"), systemImage: "gearshape")
+                    .font(.footnote)
             }
         }
         .padding(.horizontal, 14)

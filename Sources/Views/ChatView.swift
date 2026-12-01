@@ -60,6 +60,7 @@ struct FlowLayout: Layout {
 /// SwiftUI's Image can't play animated images; UIImageView can.
 struct AnimatedImageView: UIViewRepresentable {
     let image: UIImage
+    var animated = true
 
     func makeUIView(context: Context) -> UIImageView {
         let v = UIImageView()
@@ -73,10 +74,8 @@ struct AnimatedImageView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UIImageView, context: Context) {
-        if view.image !== image {
-            view.image = image
-            if image.images != nil { view.startAnimating() }
-        }
+        let target = animated ? image : (image.images?.first ?? image)
+        if view.image !== target { view.image = target }
     }
 }
 
@@ -105,6 +104,7 @@ private struct EmoteLayer: View {
     let height: CGFloat
     @State private var image: UIImage?
     @State private var failed = false
+    @AppStorage("chat.animatedEmotes") private var animatedEmotes = true
 
     init(name: String, url: URL, aspect: CGFloat?, height: CGFloat) {
         self.name = name
@@ -123,7 +123,7 @@ private struct EmoteLayer: View {
     var body: some View {
         Group {
             if let image {
-                AnimatedImageView(image: image)
+                AnimatedImageView(image: image, animated: animatedEmotes)
                     .frame(width: width, height: height)
             } else if failed {
                 Text(name).font(.footnote).foregroundColor(.orange)
@@ -147,9 +147,21 @@ struct ChatRow: View {
     let message: ChatMessage
     /// Emotes follow the user's text size setting.
     @ScaledMetric(relativeTo: .footnote) private var emoteHeight: CGFloat = 24
+    @AppStorage("chat.timestamps") private var timestamps = false
+
+    private static let timeFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "h:mm"
+        return f
+    }()
 
     var body: some View {
         FlowLayout(spacing: 4) {
+            if timestamps {
+                Text(Self.timeFormat.string(from: message.sentAt ?? message.receivedAt))
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
             Text(message.author + ":")
                 .font(.footnote.bold())
                 .foregroundColor(message.color)
@@ -172,11 +184,12 @@ struct ChatView: View {
     @ObservedObject var chat: ChatClient
     var overlay = false   // true: transparent, for drawing on top of the video
     @ObservedObject private var stats = EmoteStats.shared
+    @AppStorage("chat.statusLine") private var statusLine = true
 
     var body: some View {
         VStack(spacing: 0) {
-            if !overlay {
-                Text("build 8 · sync \(chat.syncDelay.map { String(format: "%.1fs", $0) } ?? "off") · emotes \(chat.emoteCount) (\(chat.emoteSummary)) · images ok \(stats.ok) failed \(stats.failed) \(stats.lastError)")
+            if !overlay && statusLine {
+                Text("build 9 · sync \(chat.syncDelay.map { String(format: "%.1fs", $0) } ?? "off") · emotes \(chat.emoteCount) (\(chat.emoteSummary)) · images ok \(stats.ok) failed \(stats.failed) \(stats.lastError)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)

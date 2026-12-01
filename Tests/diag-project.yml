@@ -1,0 +1,22 @@
+  XtraiOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+        excludes:
+          - "*.yml"
+    dependencies:
+      - target: XtraiOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.xtraiosTests
+schemes:
+  XtraiOS:
+    build:
+      targets:
+        XtraiOS: all
+        XtraiOSTests: [test]
+    test:
+      targets:
+        - XtraiOSTests
