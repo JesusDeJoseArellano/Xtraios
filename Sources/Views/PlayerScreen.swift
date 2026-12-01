@@ -1,51 +1,33 @@
 import SwiftUI
 import AVKit
+import Combine
 
-// MARK: - AVPlayerViewController wrapper (gives fullscreen + Picture-in-Picture)
+// MARK: - Plain video layer (no AVPlayerViewController, so it always follows the view's size)
 
-struct AVPlayerContainer: UIViewControllerRepresentable {
+final class PlayerUIView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+
+struct PlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
-    var onFullscreen: (Bool) -> Void = { _ in }
+    let onPiPReady: (AVPictureInPictureController) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onFullscreen: onFullscreen) }
-
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let vc = AVPlayerViewController()
-        vc.player = player
-        vc.delegate = context.coordinator
-        vc.allowsPictureInPicturePlayback = true
-        vc.canStartPictureInPictureAutomaticallyFromInline = true
-        vc.entersFullScreenWhenPlaybackBegins = false
-        vc.videoGravity = .resizeAspect
-        return vc
+    func makeUIView(context: Context) -> PlayerUIView {
+        let view = PlayerUIView()
+        view.backgroundColor = .black
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = .resizeAspect
+        if AVPictureInPictureController.isPictureInPictureSupported(),
+           let pip = AVPictureInPictureController(playerLayer: view.playerLayer) {
+            pip.canStartPictureInPictureAutomaticallyFromInline = true
+            onPiPReady(pip)
+        }
+        return view
     }
 
-    func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
-        context.coordinator.onFullscreen = onFullscreen
-        if vc.player !== player { vc.player = player }
-    }
-
-    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
-        var onFullscreen: (Bool) -> Void
-        init(onFullscreen: @escaping (Bool) -> Void) { self.onFullscreen = onFullscreen }
-
-        func playerViewController(
-            _ playerViewController: AVPlayerViewController,
-            willBeginFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator
-        ) {
-            onFullscreen(true)
-        }
-
-        func playerViewController(
-            _ playerViewController: AVPlayerViewController,
-            willEndFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator
-        ) {
-            coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                self?.onFullscreen(false)
-                // Keep playing after leaving fullscreen.
-                playerViewController.player?.play()
-            }
-        }
+    func updateUIView(_ view: PlayerUIView, context: Context) {
+        if view.playerLayer.player !== player { view.playerLayer.player = player }
     }
 }
 
@@ -62,7 +44,9 @@ final class PlayerModel: ObservableObject {
     @Published var isLoading = true
     @Published var error: String?
     @Published var blockingAds = false
-    var inFullscreen = false
+    @Published var isPlaying = false
+    @Published var pip: AVPictureInPictureController?
+    private var cancellables = Set<AnyCancellable>()
 
     private var master: URL?
     private var proxy: AdFilterProxy?
@@ -70,6 +54,32 @@ final class PlayerModel: ObservableObject {
 
     init(request: PlaybackRequest) {
         self.request = request
+        player.publisher(for: \.timeControlStatus)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in self?.isPlaying = (status != .paused) }
+            .store(in: &cancellables)
+    }
+
+    func togglePlay() {
+        if player.timeControlStatus == .paused { player.play() } else { player.pause() }
+    }
+
+    func goLive() {
+        if let range = player.currentItem?.seekableTimeRanges.last?.timeRangeValue {
+            player.seek(to: range.end)
+        }
+        player.play()
+    }
+
+    func togglePiP() {
+        guard let pip = pip else { return }
+        if pip.isPictureInPictureActive { pip.stopPictureInPicture() } else { pip.startPictureInPicture() }
+    }
+
+    func setOrientation(landscape: Bool) {
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
+        let mask: UIInterfaceOrientationMask = landscape ? .landscape : .portrait
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
     }
 
     func start() async {
@@ -127,11 +137,6 @@ final class PlayerModel: ObservableObject {
         }
     }
 
-    func stopUnlessFullscreen() {
-        guard !inFullscreen else { return }
-        stop()
-    }
-
     func stop() {
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -169,6 +174,8 @@ final class PlayerModel: ObservableObject {
 struct PlayerScreen: View {
     @StateObject private var model: PlayerModel
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var showControls = true
+    @State private var hideTask: Task<Void, Never>?
 
     init(request: PlaybackRequest) {
         _model = StateObject(wrappedValue: PlayerModel(request: request))
@@ -200,13 +207,14 @@ struct PlayerScreen: View {
         .toolbar(isLandscapePhone ? .hidden : .visible, for: .tabBar)
         .statusBarHidden(isLandscapePhone)
         .task { await model.start() }
-        .onDisappear { model.stopUnlessFullscreen() }
+        .onAppear { scheduleHide() }
+        .onDisappear { model.stop() }
     }
 
     private var playerArea: some View {
         ZStack {
             Color.black
-            AVPlayerContainer(player: model.player, onFullscreen: { [model] value in model.inFullscreen = value })
+            PlayerLayerView(player: model.player) { pip in DispatchQueue.main.async { model.pip = pip } }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             if model.isLoading {
                 ProgressView().tint(.white)
@@ -217,6 +225,86 @@ struct PlayerScreen: View {
                     .foregroundColor(.white)
                     .multilineTextAlignment(.center)
                     .padding()
+            }
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { toggleControls() }
+            if showControls { controls }
+        }
+        .clipped()
+    }
+
+    private func toggleControls() {
+        withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
+        scheduleHide()
+    }
+
+    private func scheduleHide() {
+        hideTask?.cancel()
+        guard showControls else { return }
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            if Task.isCancelled { return }
+            withAnimation(.easeInOut(duration: 0.2)) { showControls = false }
+        }
+    }
+
+    private var controls: some View {
+        ZStack {
+            LinearGradient(colors: [.black.opacity(0.45), .clear, .black.opacity(0.45)],
+                           startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
+
+            Button {
+                model.togglePlay()
+                scheduleHide()
+            } label: {
+                Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 36))
+                    .foregroundColor(.white)
+                    .frame(width: 80, height: 80)
+            }
+
+            VStack {
+                Spacer()
+                HStack(spacing: 18) {
+                    if model.request.kind == .live {
+                        Button { model.goLive(); scheduleHide() } label: {
+                            Label("Live", systemImage: "dot.radiowaves.left.and.right")
+                                .font(.footnote.weight(.semibold))
+                        }
+                    }
+                    Spacer()
+                    if isLandscapePhone && !model.qualities.isEmpty {
+                        Menu {
+                            if model.request.kind != .clip {
+                                Button("Auto") { model.select(nil) }
+                            }
+                            ForEach(model.qualities) { quality in
+                                Button(quality.name) { model.select(quality) }
+                            }
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                        }
+                    }
+                    if model.pip != nil {
+                        Button { model.togglePiP() } label: {
+                            Image(systemName: "pip.enter")
+                        }
+                    }
+                    Button {
+                        model.setOrientation(landscape: !isLandscapePhone)
+                        scheduleHide()
+                    } label: {
+                        Image(systemName: isLandscapePhone
+                              ? "arrow.down.right.and.arrow.up.left"
+                              : "arrow.up.left.and.arrow.down.right")
+                    }
+                }
+                .font(.title3)
+                .foregroundColor(.white)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
             }
         }
     }
