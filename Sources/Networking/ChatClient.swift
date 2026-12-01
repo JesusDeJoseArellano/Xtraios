@@ -32,7 +32,9 @@ extension Color {
 final class ChatClient: ObservableObject {
     @Published private(set) var messages: [ChatMessage] = []
     @Published private(set) var status = "Connecting to chat…"
+    @Published private(set) var emoteCount = 0
 
+    private var loadTask: Task<Void, Never>?
     private var task: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
     private var flushTask: Task<Void, Never>?
@@ -51,29 +53,35 @@ final class ChatClient: ObservableObject {
         stopped = false
         channel = login.lowercased()
         messages = []
-        status = "Connecting to chat…"
+        emoteCount = 0
+        status = "Loading emotes…"
 
-        Task { [weak self] in
+        // Load emotes first so the very first messages already show them.
+        loadTask = Task { [weak self] in
             let map = await EmoteService.shared.emotes(channelId: userId)
-            self?.thirdParty = map
-        }
+            guard let self = self, !Task.isCancelled, !self.stopped else { return }
+            self.thirdParty = map
+            self.emoteCount = map.count
+            self.status = "Connecting to chat…"
+            self.open()
 
-        open()
-
-        flushTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                self?.flush()
+            self.flushTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    self?.flush()
+                }
             }
         }
     }
 
     func stop() {
         stopped = true
+        loadTask?.cancel()
         receiveTask?.cancel()
         flushTask?.cancel()
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
+        loadTask = nil
         receiveTask = nil
         flushTask = nil
         buffer.removeAll()
