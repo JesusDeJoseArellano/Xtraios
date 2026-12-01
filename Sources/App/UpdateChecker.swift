@@ -15,7 +15,6 @@ final class UpdateChecker: ObservableObject {
     }
 
     static let repo = "JesusDeJoseArellano/Xtraios"
-    static let flareStoreSigner = URL(string: "https://flarestore.app/signer")!
 
     @Published var available: Update?
     private var lastCheck: Date?
@@ -50,10 +49,9 @@ final class UpdateChecker: ObservableObject {
         available = Update(id: build, notes: notes, ipaURL: url)
     }
 
-    /// Copies the IPA link and opens FlareStore's signer, where it goes in the URL field.
-    func installWithFlareStore(_ update: Update) {
-        UIPasteboard.general.string = update.ipaURL.absoluteString
-        UIApplication.shared.open(Self.flareStoreSigner)
+    /// Opens the IPA link, which downloads it in Safari.
+    func download(_ update: Update) {
+        UIApplication.shared.open(update.ipaURL)
     }
 
     func copyLink(_ update: Update) {
@@ -85,12 +83,12 @@ struct UpdatePrompt: ViewModifier {
                 ),
                 presenting: updater.available
             ) { update in
-                Button("Install with FlareStore") { updater.installWithFlareStore(update) }
+                Button("Download IPA") { updater.download(update) }
                 Button("Copy IPA link") { updater.copyLink(update) }
                 Button("Later", role: .cancel) { updater.dismiss(update) }
             } message: { update in
                 let changes = update.notes.isEmpty ? "" : "\n\n\(update.notes)"
-                Text("Build \(update.id) is ready (you have \(updater.currentBuild)).\(changes)\n\nInstall copies the IPA link and opens FlareStore's signer: tap URL and paste it.")
+                Text("Build \(update.id) is ready (you have \(updater.currentBuild)).\(changes)")
             }
     }
 }
