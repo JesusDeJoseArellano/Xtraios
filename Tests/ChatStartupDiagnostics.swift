@@ -25,6 +25,9 @@ final class ChatStartupDiagnostics: XCTestCase {
             }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
+        let ids = m.chat.messages.compactMap(\.twitchId)
+        log("[\(label)] duplicates: \(ids.count - Set(ids).count) of \(ids.count); in order: \(zip(m.chat.messages, m.chat.messages.dropFirst()).allSatisfy { ($0.sentAt ?? .distantPast) <= ($1.sentAt ?? .distantFuture) })")
+        XCTAssertEqual(ids.count, Set(ids).count)
         log("[\(label)] \(stream.login): first message after \(firstMsg.map { String(format: "%.1fs", $0) } ?? "never"), shown after 40s: \(m.chat.messages.count)")
         startTask.cancel()
         m.stop()
