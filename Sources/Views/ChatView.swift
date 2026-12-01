@@ -193,7 +193,7 @@ struct ChatView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("build 4 · emotes \(chat.emoteCount) · images ok \(stats.ok) failed \(stats.failed) \(stats.lastError)")
+            Text("build 5 · emotes \(chat.emoteCount) (\(chat.emoteSummary)) · images ok \(stats.ok) failed \(stats.failed) \(stats.lastError)")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
