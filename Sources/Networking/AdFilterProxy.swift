@@ -48,56 +48,6 @@ enum HLS {
         }
         return result
     }
-
-    private static func isSegmentTag(_ line: String) -> Bool {
-        line.hasPrefix("#EXT-X-PROGRAM-DATE-TIME")
-            || (line.hasPrefix("#EXT-X-DISCONTINUITY") && !line.hasPrefix("#EXT-X-DISCONTINUITY-SEQUENCE"))
-    }
-
-    /// Removes ad segments (anything whose #EXTINF title is not "live") from a media playlist.
-    static func stripAds(_ text: String) -> String {
-        let all = lines(text)
-
-        // Ads at the very start shift the media sequence number.
-        var leadingAds = 0
-        var sawLive = false
-        var currentIsAd = false
-        for line in all {
-            if line.hasPrefix("#EXTINF:") { currentIsAd = !line.hasSuffix(",live") }
-            else if !line.hasPrefix("#"), !sawLive {
-                if currentIsAd { leadingAds += 1 } else { sawLive = true }
-            }
-        }
-
-        var out: [String] = []
-        var pending: [String] = []
-        var isAd = false
-        for line in all {
-            if line.hasPrefix("#EXT-X-TWITCH-PREFETCH") { continue }
-            if line.hasPrefix("#EXT-X-MEDIA-SEQUENCE:") {
-                let value = Int(line.dropFirst("#EXT-X-MEDIA-SEQUENCE:".count)) ?? 0
-                out.append("#EXT-X-MEDIA-SEQUENCE:\(value + leadingAds)")
-                continue
-            }
-            if line.hasPrefix("#EXTINF:") {
-                isAd = !line.hasSuffix(",live")
-                pending.append(line)
-                continue
-            }
-            if line.hasPrefix("#") {
-                if isSegmentTag(line) { pending.append(line) } else { out.append(line) }
-                continue
-            }
-            // A segment URI
-            if !isAd {
-                out.append(contentsOf: pending)
-                out.append(line)
-            }
-            pending.removeAll()
-            isAd = false
-        }
-        return out.joined(separator: "\n") + "\n"
-    }
 }
 
 // MARK: - Backup streams
@@ -110,6 +60,14 @@ actor BackupState {
     private let types: [(type: String, platform: String)] = [
         ("embed", "web"), ("popout", "web"), ("autoplay", "android")
     ]
+    /// The backup that was ad-free last time; tried first on the next refresh.
+    private var lastGoodType: String?
+    /// One continuous playlist per quality, whatever the source of each refresh.
+    private var stitchers: [String: PlaylistStitcher] = [:]
+
+    func stitch(_ text: String, key: String, source: String, adsPresent: Bool) -> String {
+        stitchers[key, default: PlaylistStitcher()].update(with: text, source: source, adsPresent: adsPresent)
+    }
 
     init(login: String) { self.login = login }
 
@@ -122,16 +80,42 @@ actor BackupState {
         return true
     }
 
-    func cleanPlaylist(matching name: String) async -> String? {
+    /// An ad-free playlist for the same quality from another player type, and which type it came from.
+    /// Tries the backup that worked last time first, then the others at the same time, so a refresh
+    /// during an ad break stays fast enough for AVPlayer (it reloads every ~2 s).
+    func cleanPlaylist(matching name: String) async -> (text: String, source: String)? {
         let target = primary.first { $0.name == name }
-        for entry in types {
-            guard let variants = await variants(type: entry.type, platform: entry.platform),
-                  let pick = best(in: variants, target: target, name: name) else { continue }
-            if let text = try? await AdFilterProxy.fetchText(pick.url), !text.contains("stitched") {
-                return text
-            }
+        if let good = lastGoodType, let entry = types.first(where: { $0.type == good }),
+           let hit = await clean(entry, target: target, name: name), hit.exact {
+            return (hit.text, good)
         }
-        return nil
+        // Ask the others at the same time, then take the best one: the same quality if a backup
+        // has it, otherwise the first in priority order (embed, popout, then the low-res autoplay).
+        let others = types.filter { $0.type != lastGoodType }
+        let results: [(text: String, type: String, exact: Bool)] = await withTaskGroup(of: (String, String, Bool)?.self) { group in
+            for entry in others {
+                group.addTask { await self.clean(entry, target: target, name: name).map { ($0.text, entry.type, $0.exact) } }
+            }
+            var all: [(text: String, type: String, exact: Bool)] = []
+            for await r in group { if let r { all.append(r) } }
+            return all
+        }
+        let rank = { (t: String) in self.types.firstIndex { $0.type == t } ?? 99 }
+        guard let found = results.sorted(by: { ($0.exact ? 0 : 1, rank($0.type)) < ($1.exact ? 0 : 1, rank($1.type)) }).first else {
+            lastGoodType = nil
+            return nil
+        }
+        lastGoodType = found.type
+        return (found.text, found.type)
+    }
+
+    /// An ad-free playlist from one backup type, and whether it's exactly the requested quality.
+    private func clean(_ entry: (type: String, platform: String), target: HLSVariant?, name: String) async -> (text: String, exact: Bool)? {
+        guard let variants = await variants(type: entry.type, platform: entry.platform),
+              let pick = best(in: variants, target: target, name: name),
+              let text = try? await AdFilterProxy.fetchText(pick.url),
+              !text.contains("stitched") else { return nil }
+        return (text, pick.name == name)
     }
 
     private func variants(type: String, platform: String) async -> [HLSVariant]? {
@@ -329,13 +313,17 @@ final class AdFilterProxy: @unchecked Sendable {
 
     private func mediaPlaylist(_ upstream: URL, name: String) async throws -> String {
         let text = try await Self.fetchText(upstream)
+        let key = name.isEmpty ? upstream.path : name
         guard text.contains("stitched") else {
             await report(false)
-            return text
+            return await state.stitch(text, key: key, source: "primary", adsPresent: false)
         }
         await report(true)
-        if let clean = await state.cleanPlaylist(matching: name) { return clean }
-        return HLS.stripAds(text)
+        if let clean = await state.cleanPlaylist(matching: name) {
+            return await state.stitch(clean.text, key: key, source: clean.source, adsPresent: false)
+        }
+        // No ad-free backup right now: keep Twitch's stream with the ad segments cut out.
+        return await state.stitch(text, key: key, source: "primary", adsPresent: true)
     }
 
     private func report(_ blocking: Bool) async {
