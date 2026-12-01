@@ -1,0 +1,127 @@
+import SwiftUI
+
+struct RootView: View {
+    var body: some View {
+        TabView {
+            LiveView()
+                .tabItem { Label("Live", systemImage: "dot.radiowaves.left.and.right") }
+            GamesView()
+                .tabItem { Label("Games", systemImage: "gamecontroller") }
+            SearchView()
+                .tabItem { Label("Search", systemImage: "magnifyingglass") }
+        }
+    }
+}
+
+struct LiveView: View {
+    @StateObject private var list = PagedList<StreamItem> { cursor in
+        try await TwitchAPI.shared.topStreams(after: cursor)
+    }
+
+    var body: some View {
+        NavigationStack {
+            PagedGrid(list: list, minWidth: 320) { stream in
+                NavigationLink(value: stream.request) {
+                    StreamCard(stream: stream)
+                }
+                .buttonStyle(.plain)
+            }
+            .navigationTitle("Live")
+            .xtraDestinations()
+        }
+    }
+}
+
+struct GamesView: View {
+    @StateObject private var list = PagedList<GameItem> { cursor in
+        try await TwitchAPI.shared.topGames(after: cursor)
+    }
+
+    var body: some View {
+        NavigationStack {
+            PagedGrid(list: list, minWidth: 130) { game in
+                NavigationLink(value: game) {
+                    GameCard(game: game)
+                }
+                .buttonStyle(.plain)
+            }
+            .navigationTitle("Games")
+            .xtraDestinations()
+        }
+    }
+}
+
+struct GameStreamsView: View {
+    let game: GameItem
+    @StateObject private var list: PagedList<StreamItem>
+
+    init(game: GameItem) {
+        self.game = game
+        let name = game.name
+        _list = StateObject(wrappedValue: PagedList<StreamItem> { cursor in
+            try await TwitchAPI.shared.gameStreams(name: name, after: cursor)
+        })
+    }
+
+    var body: some View {
+        PagedGrid(list: list, minWidth: 320) { stream in
+            NavigationLink(value: stream.request) {
+                StreamCard(stream: stream)
+            }
+            .buttonStyle(.plain)
+        }
+        .navigationTitle(game.displayName)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct SearchView: View {
+    @State private var query = ""
+    @State private var results: [ChannelItem] = []
+    @State private var isSearching = false
+
+    var body: some View {
+        NavigationStack {
+            List(results) { channel in
+                NavigationLink(value: ChannelRef(login: channel.login)) {
+                    HStack(spacing: 12) {
+                        Avatar(url: channel.avatarURL, size: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(channel.displayName).font(.headline)
+                            if channel.isLive {
+                                Text("Live · \(Fmt.viewers(channel.viewers)) viewers")
+                                    .font(.caption)
+                                    .foregroundColor(.red)
+                            }
+                        }
+                    }
+                }
+            }
+            .overlay {
+                if isSearching {
+                    ProgressView()
+                } else if results.isEmpty && !query.isEmpty {
+                    Text("No channels found").foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Search")
+            .searchable(text: $query, prompt: "Search channels")
+            .task(id: query) {
+                let text = query.trimmingCharacters(in: .whitespaces)
+                if text.isEmpty {
+                    results = []
+                    isSearching = false
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                if Task.isCancelled { return }
+                isSearching = true
+                let found = (try? await TwitchAPI.shared.searchChannels(text)) ?? []
+                if Task.isCancelled { return }
+                results = found
+                isSearching = false
+            }
+            .xtraDestinations()
+        }
+    }
+}
