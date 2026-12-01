@@ -5,10 +5,14 @@ import AVKit
 
 struct AVPlayerContainer: UIViewControllerRepresentable {
     let player: AVPlayer
+    var onFullscreen: (Bool) -> Void = { _ in }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onFullscreen: onFullscreen) }
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let vc = AVPlayerViewController()
         vc.player = player
+        vc.delegate = context.coordinator
         vc.allowsPictureInPicturePlayback = true
         vc.canStartPictureInPictureAutomaticallyFromInline = true
         vc.entersFullScreenWhenPlaybackBegins = false
@@ -17,7 +21,31 @@ struct AVPlayerContainer: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
+        context.coordinator.onFullscreen = onFullscreen
         if vc.player !== player { vc.player = player }
+    }
+
+    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+        var onFullscreen: (Bool) -> Void
+        init(onFullscreen: @escaping (Bool) -> Void) { self.onFullscreen = onFullscreen }
+
+        func playerViewController(
+            _ playerViewController: AVPlayerViewController,
+            willBeginFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator
+        ) {
+            onFullscreen(true)
+        }
+
+        func playerViewController(
+            _ playerViewController: AVPlayerViewController,
+            willEndFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator
+        ) {
+            coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                self?.onFullscreen(false)
+                // Keep playing after leaving fullscreen.
+                playerViewController.player?.play()
+            }
+        }
     }
 }
 
@@ -34,6 +62,7 @@ final class PlayerModel: ObservableObject {
     @Published var isLoading = true
     @Published var error: String?
     @Published var blockingAds = false
+    var inFullscreen = false
 
     private var master: URL?
     private var proxy: AdFilterProxy?
@@ -98,6 +127,11 @@ final class PlayerModel: ObservableObject {
         }
     }
 
+    func stopUnlessFullscreen() {
+        guard !inFullscreen else { return }
+        stop()
+    }
+
     func stop() {
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -143,23 +177,21 @@ struct PlayerScreen: View {
     private var isLandscapePhone: Bool { verticalSizeClass == .compact }
 
     var body: some View {
-        Group {
-            if isLandscapePhone {
-                playerArea
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.black)
-                    .ignoresSafeArea()
-            } else {
-                VStack(spacing: 0) {
-                    playerArea
-                        .aspectRatio(16 / 9, contentMode: .fit)
-                    infoBar
-                    Divider()
-                    if model.request.kind == .live {
-                        ChatView(chat: model.chat)
-                    } else {
-                        Spacer()
-                    }
+        // One layout for both orientations, so the player view is never torn down on rotation
+        // (rotating into fullscreen used to destroy it and break playback).
+        VStack(spacing: 0) {
+            playerArea
+                .aspectRatio(isLandscapePhone ? nil : 16 / 9, contentMode: .fit)
+                .frame(maxWidth: .infinity, maxHeight: isLandscapePhone ? .infinity : nil)
+                .background(Color.black)
+                .ignoresSafeArea(.container, edges: isLandscapePhone ? .all : [])
+            if !isLandscapePhone {
+                infoBar
+                Divider()
+                if model.request.kind == .live {
+                    ChatView(chat: model.chat)
+                } else {
+                    Spacer()
                 }
             }
         }
@@ -167,13 +199,13 @@ struct PlayerScreen: View {
         .toolbar(isLandscapePhone ? .hidden : .visible, for: .navigationBar)
         .statusBarHidden(isLandscapePhone)
         .task { await model.start() }
-        .onDisappear { model.stop() }
+        .onDisappear { model.stopUnlessFullscreen() }
     }
 
     private var playerArea: some View {
         ZStack {
             Color.black
-            AVPlayerContainer(player: model.player)
+            AVPlayerContainer(player: model.player, onFullscreen: { [model] value in model.inFullscreen = value })
             if model.isLoading {
                 ProgressView().tint(.white)
             }
