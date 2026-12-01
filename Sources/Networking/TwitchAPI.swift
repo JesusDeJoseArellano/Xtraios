@@ -375,8 +375,14 @@ final class TwitchAPI {
 
     /// Reads the HLS master playlist and returns the selectable quality variants.
     func variants(master: URL) async throws -> [Quality] {
-        let (data, _) = try await session.data(from: master)
-        guard let text = String(data: data, encoding: .utf8) else { return [] }
+        let text: String
+        if let local = LocalPlaylistLoader.shared.playlist(for: master) {
+            text = local
+        } else {
+            let (data, _) = try await session.data(from: master)
+            guard let fetched = String(data: data, encoding: .utf8) else { return [] }
+            text = fetched
+        }
         let lines = text.components(separatedBy: .newlines)
 
         var names: [String: String] = [:]

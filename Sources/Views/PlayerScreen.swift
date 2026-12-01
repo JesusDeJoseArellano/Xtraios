@@ -326,7 +326,7 @@ final class PlayerModel: ObservableObject {
     }
 
     private func play(_ url: URL) {
-        player.replaceCurrentItem(with: AVPlayerItem(url: url))
+        player.replaceCurrentItem(with: LocalPlaylistLoader.playerItem(for: url))
         player.play()
         captionOptions = []
         selectedCaption = nil

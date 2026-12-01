@@ -36,7 +36,7 @@ enum TwitchNoSub {
 
     private static let clientId = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 
-    /// Returns a local file:// URL to a generated master playlist that AVPlayer can play.
+    /// Returns a URL to a generated master playlist that AVPlayer can play (see LocalPlaylistLoader).
     static func unlockedMasterURL(vodID: String) async throws -> URL {
         let cleanID = vodID.replacingOccurrences(of: "v", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -85,10 +85,12 @@ enum TwitchNoSub {
             guard let codec = await validCodec(for: url) else { continue }
 
             let enabled = key == "chunked" ? "YES" : "NO"
+            // RESOLUTION must be WIDTHxHEIGHT; Source's real size isn't known, so leave it out.
+            let resolution = info.resolution.contains("x") ? "RESOLUTION=\(info.resolution)," : ""
             playlist += """
 
             #EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="\(key)",NAME="\(info.name)",AUTOSELECT=\(enabled),DEFAULT=\(enabled)
-            #EXT-X-STREAM-INF:BANDWIDTH=\(bandwidth),CODECS="\(codec),mp4a.40.2",RESOLUTION=\(info.resolution),VIDEO="\(info.name)",FRAME-RATE=\(info.frameRate)
+            #EXT-X-STREAM-INF:BANDWIDTH=\(bandwidth),CODECS="\(codec),mp4a.40.2",\(resolution)VIDEO="\(key)",FRAME-RATE=\(info.frameRate)
             \(url)
             """
             bandwidth -= 100
@@ -97,10 +99,9 @@ enum TwitchNoSub {
 
         guard found else { throw TwitchNoSubError.noValidQualities }
 
-        let file = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tns-\(cleanID)-\(UUID().uuidString).m3u8")
-        try playlist.write(to: file, atomically: true, encoding: .utf8)
-        return file
+        // AVPlayer can't play an HLS master playlist from a file:// URL, so it is served
+        // from memory through a resource loader instead.
+        return LocalPlaylistLoader.shared.register(playlist)
     }
 
     // MARK: - Private
