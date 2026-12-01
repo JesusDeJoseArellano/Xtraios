@@ -161,6 +161,8 @@ final class PlayerModel: ObservableObject {
             if id == nil {
                 id = (try? await api.userId(login: login)) ?? nil
             }
+            // Hold each chat message until the video shows the moment it was sent.
+            chat.videoClock = { [weak self] in self?.player.currentItem?.currentDate() }
             chat.connect(login: login, userId: id)
         }
     }

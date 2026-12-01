@@ -176,7 +176,7 @@ struct ChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             if !overlay {
-                Text("build 7 · emotes \(chat.emoteCount) (\(chat.emoteSummary)) · images ok \(stats.ok) failed \(stats.failed) \(stats.lastError)")
+                Text("build 8 · sync \(chat.syncDelay.map { String(format: "%.1fs", $0) } ?? "off") · emotes \(chat.emoteCount) (\(chat.emoteSummary)) · images ok \(stats.ok) failed \(stats.failed) \(stats.lastError)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
