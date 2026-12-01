@@ -1,0 +1,462 @@
+import Foundation
+
+enum APIError: LocalizedError {
+    case http(Int)
+    case graphQL(String)
+    case malformed
+
+    var errorDescription: String? {
+        switch self {
+        case .http(let code): return "Twitch returned HTTP \(code)."
+        case .graphQL(let message): return "Twitch error: \(message)"
+        case .malformed: return "Unexpected response from Twitch."
+        }
+    }
+}
+
+final class TwitchAPI {
+    static let shared = TwitchAPI()
+
+    // Public client id used by the Twitch web player.
+    private let clientId = "kimne78kx3ncx6brgo4mv6wki5h1ko"
+    private let session = URLSession.shared
+    private static let iso = ISO8601DateFormatter()
+
+    private let streamFields = """
+    id title viewersCount previewImageURL(width: 640, height: 360)
+    broadcaster { id login displayName profileImageURL(width: 70) }
+    game { displayName }
+    """
+
+    // MARK: - Core
+
+    func gql(_ query: String, variables: [String: Any] = [:]) async throws -> [String: Any] {
+        var req = URLRequest(url: URL(string: "https://gql.twitch.tv/gql")!)
+        req.httpMethod = "POST"
+        req.setValue(clientId, forHTTPHeaderField: "Client-ID")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = ["query": query, "variables": variables]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, resp) = try await session.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw APIError.http(http.statusCode)
+        }
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw APIError.malformed
+        }
+        if let d = root["data"] as? [String: Any] { return d }
+        if let errs = root["errors"] as? [[String: Any]], let m = errs.first?["message"] as? String {
+            throw APIError.graphQL(m)
+        }
+        throw APIError.malformed
+    }
+
+    private func vars(first: Int, after: String?) -> [String: Any] {
+        var v: [String: Any] = ["first": first]
+        if let after = after { v["after"] = after }
+        return v
+    }
+
+    // MARK: - Browse
+
+    func topStreams(first: Int = 30, after: String?) async throws -> PageResult<StreamItem> {
+        let q = """
+        query($first: Int!, $after: Cursor) {
+          streams(first: $first, after: $after) { edges { cursor node { \(streamFields) } } }
+        }
+        """
+        let d = try await gql(q, variables: vars(first: first, after: after))
+        return parseStreams(d["streams"])
+    }
+
+    func gameStreams(name: String, first: Int = 30, after: String?) async throws -> PageResult<StreamItem> {
+        let q = """
+        query($name: String!, $first: Int!, $after: Cursor) {
+          game(name: $name) { streams(first: $first, after: $after) { edges { cursor node { \(streamFields) } } } }
+        }
+        """
+        var v = vars(first: first, after: after)
+        v["name"] = name
+        let d = try await gql(q, variables: v)
+        let game = d["game"] as? [String: Any]
+        return parseStreams(game?["streams"])
+    }
+
+    func topGames(first: Int = 30, after: String?) async throws -> PageResult<GameItem> {
+        let fields = "id name displayName viewersCount boxArtURL(width: 285, height: 380)"
+        let v = vars(first: first, after: after)
+
+        let primary = """
+        query($first: Int!, $after: Cursor) {
+          games(first: $first, after: $after) { edges { cursor node { \(fields) } } }
+        }
+        """
+        do {
+            let d = try await gql(primary, variables: v)
+            let page = parseGames(d["games"])
+            if !page.items.isEmpty { return page }
+        } catch {
+            // fall through to the alternative query
+        }
+
+        let fallback = """
+        query($first: Int!, $after: Cursor) {
+          directoriesWithTags(first: $first, after: $after, options: { sort: VIEWER_COUNT }) {
+            edges { cursor node { \(fields) } }
+          }
+        }
+        """
+        let d = try await gql(fallback, variables: v)
+        return parseGames(d["directoriesWithTags"])
+    }
+
+    // MARK: - Channel
+
+    func userId(login: String) async throws -> String? {
+        let q = "query($login: String!) { user(login: $login) { id } }"
+        let d = try await gql(q, variables: ["login": login.lowercased()])
+        return (d["user"] as? [String: Any])?["id"] as? String
+    }
+
+    func channel(login: String) async throws -> ChannelDetail {
+        let q = """
+        query($login: String!) {
+          user(login: $login) {
+            id login displayName description profileImageURL(width: 150)
+            stream { \(streamFields) }
+          }
+        }
+        """
+        let d = try await gql(q, variables: ["login": login.lowercased()])
+        guard let u = d["user"] as? [String: Any],
+              let id = u["id"] as? String,
+              let login = u["login"] as? String else { throw APIError.malformed }
+        let stream = (u["stream"] as? [String: Any]).flatMap { self.parseStream($0) }
+        return ChannelDetail(
+            id: id,
+            login: login,
+            displayName: (u["displayName"] as? String) ?? login,
+            description: (u["description"] as? String) ?? "",
+            avatarURL: url(u["profileImageURL"]),
+            stream: stream
+        )
+    }
+
+    func videos(login: String, first: Int = 20, after: String?) async throws -> PageResult<VideoItem> {
+        let q = """
+        query($login: String!, $first: Int!, $after: Cursor) {
+          user(login: $login) {
+            videos(first: $first, after: $after, type: ARCHIVE, sort: TIME) {
+              edges { cursor node {
+                id title lengthSeconds viewCount createdAt
+                previewThumbnailURL(width: 640, height: 360)
+                game { displayName }
+                owner { displayName }
+              } }
+            }
+          }
+        }
+        """
+        var v = vars(first: first, after: after)
+        v["login"] = login.lowercased()
+        let d = try await gql(q, variables: v)
+        let conn = (d["user"] as? [String: Any])?["videos"] as? [String: Any]
+        let edges = conn?["edges"] as? [[String: Any]] ?? []
+        var items: [VideoItem] = []
+        var last: String?
+        for e in edges {
+            last = (e["cursor"] as? String) ?? last
+            guard let n = e["node"] as? [String: Any], let id = n["id"] as? String else { continue }
+            items.append(VideoItem(
+                id: id,
+                title: (n["title"] as? String) ?? "",
+                lengthSeconds: int(n["lengthSeconds"]),
+                viewCount: int(n["viewCount"]),
+                createdAt: date(n["createdAt"]),
+                thumbnailURL: url(n["previewThumbnailURL"]),
+                gameName: (n["game"] as? [String: Any])?["displayName"] as? String,
+                channelName: (n["owner"] as? [String: Any])?["displayName"] as? String ?? login
+            ))
+        }
+        return PageResult(items: items, cursor: last)
+    }
+
+    func clips(login: String, first: Int = 20, after: String?) async throws -> PageResult<ClipItem> {
+        let q = """
+        query($login: String!, $first: Int!, $after: Cursor) {
+          user(login: $login) {
+            clips(first: $first, after: $after, criteria: { period: ALL_TIME, sort: VIEWS_DESC }) {
+              edges { cursor node {
+                slug title viewCount durationSeconds thumbnailURL createdAt
+                broadcaster { displayName }
+                game { displayName }
+              } }
+            }
+          }
+        }
+        """
+        var v = vars(first: first, after: after)
+        v["login"] = login.lowercased()
+        let d = try await gql(q, variables: v)
+        let conn = (d["user"] as? [String: Any])?["clips"] as? [String: Any]
+        let edges = conn?["edges"] as? [[String: Any]] ?? []
+        var items: [ClipItem] = []
+        var last: String?
+        for e in edges {
+            last = (e["cursor"] as? String) ?? last
+            guard let n = e["node"] as? [String: Any], let slug = n["slug"] as? String else { continue }
+            items.append(ClipItem(
+                id: slug,
+                title: (n["title"] as? String) ?? "",
+                viewCount: int(n["viewCount"]),
+                durationSeconds: int(n["durationSeconds"]),
+                thumbnailURL: url(n["thumbnailURL"]),
+                createdAt: date(n["createdAt"]),
+                channelName: (n["broadcaster"] as? [String: Any])?["displayName"] as? String ?? login,
+                gameName: (n["game"] as? [String: Any])?["displayName"] as? String
+            ))
+        }
+        return PageResult(items: items, cursor: last)
+    }
+
+    // MARK: - Search
+
+    func searchChannels(_ text: String) async throws -> [ChannelItem] {
+        let q = """
+        query($q: String!) {
+          searchFor(userQuery: $q, platform: "web", options: { targets: [{ index: CHANNEL }] }) {
+            channels { edges { item { ... on User {
+              id login displayName profileImageURL(width: 70) stream { id viewersCount }
+            } } } }
+          }
+        }
+        """
+        var out: [ChannelItem] = []
+        if let d = try? await gql(q, variables: ["q": text]),
+           let search = d["searchFor"] as? [String: Any],
+           let channels = search["channels"] as? [String: Any],
+           let edges = channels["edges"] as? [[String: Any]] {
+            for e in edges {
+                if let item = e["item"] as? [String: Any], let c = parseChannelItem(item) {
+                    out.append(c)
+                }
+            }
+        }
+
+        // Fallback: exact login lookup.
+        if out.isEmpty {
+            let uq = """
+            query($login: String!) {
+              user(login: $login) { id login displayName profileImageURL(width: 70) stream { id viewersCount } }
+            }
+            """
+            if let d = try? await gql(uq, variables: ["login": text.lowercased()]),
+               let u = d["user"] as? [String: Any],
+               let c = parseChannelItem(u) {
+                out = [c]
+            }
+        }
+        return out
+    }
+
+    // MARK: - Playback
+
+    func liveMasterURL(login: String) async throws -> URL {
+        let q = """
+        query($login: String!) {
+          streamPlaybackAccessToken(channelName: $login, params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }) {
+            value signature
+          }
+        }
+        """
+        let d = try await gql(q, variables: ["login": login.lowercased()])
+        guard let t = d["streamPlaybackAccessToken"] as? [String: Any],
+              let value = t["value"] as? String,
+              let sig = t["signature"] as? String else { throw APIError.malformed }
+        return try usher(path: "api/channel/hls/\(login.lowercased()).m3u8", token: value, sig: sig)
+    }
+
+    func vodMasterURL(id: String) async throws -> URL {
+        let q = """
+        query($id: ID!) {
+          videoPlaybackAccessToken(id: $id, params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }) {
+            value signature
+          }
+        }
+        """
+        let d = try await gql(q, variables: ["id": id])
+        guard let t = d["videoPlaybackAccessToken"] as? [String: Any],
+              let value = t["value"] as? String,
+              let sig = t["signature"] as? String else { throw APIError.malformed }
+        return try usher(path: "vod/\(id).m3u8", token: value, sig: sig)
+    }
+
+    func clipQualities(slug: String) async throws -> [Quality] {
+        let q = """
+        query($slug: ID!) {
+          clip(slug: $slug) {
+            playbackAccessToken(params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }) {
+              value signature
+            }
+            videoQualities { frameRate quality sourceURL }
+          }
+        }
+        """
+        let d = try await gql(q, variables: ["slug": slug])
+        guard let clip = d["clip"] as? [String: Any],
+              let token = clip["playbackAccessToken"] as? [String: Any],
+              let value = token["value"] as? String,
+              let sig = token["signature"] as? String,
+              let list = clip["videoQualities"] as? [[String: Any]] else { throw APIError.malformed }
+
+        var out: [Quality] = []
+        for item in list {
+            guard let src = item["sourceURL"] as? String,
+                  var comps = URLComponents(string: src) else { continue }
+            var items = comps.queryItems ?? []
+            items.append(URLQueryItem(name: "sig", value: sig))
+            items.append(URLQueryItem(name: "token", value: value))
+            comps.queryItems = items
+            guard let u = comps.url else { continue }
+            let res = (item["quality"] as? String) ?? "?"
+            let fps = (item["frameRate"] as? NSNumber)?.intValue ?? 30
+            let name = fps > 30 ? "\(res)p\(fps)" : "\(res)p"
+            out.append(Quality(id: name, name: name, url: u))
+        }
+        return out
+    }
+
+    /// Reads the HLS master playlist and returns the selectable quality variants.
+    func variants(master: URL) async throws -> [Quality] {
+        let (data, _) = try await session.data(from: master)
+        guard let text = String(data: data, encoding: .utf8) else { return [] }
+        let lines = text.components(separatedBy: .newlines)
+
+        var names: [String: String] = [:]
+        for line in lines where line.hasPrefix("#EXT-X-MEDIA:") {
+            if let g = attribute("GROUP-ID", in: line), let n = attribute("NAME", in: line) {
+                names[g] = n
+            }
+        }
+
+        var result: [Quality] = []
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            if line.hasPrefix("#EXT-X-STREAM-INF:"), i + 1 < lines.count {
+                let next = lines[i + 1].trimmingCharacters(in: .whitespaces)
+                if next.hasPrefix("http"), let u = URL(string: next) {
+                    let group = attribute("VIDEO", in: line) ?? "\(result.count)"
+                    var name = names[group] ?? group
+                    if group == "audio_only" { name = "Audio only" }
+                    result.append(Quality(id: group, name: name, url: u))
+                    i += 2
+                    continue
+                }
+            }
+            i += 1
+        }
+        return result
+    }
+
+    // MARK: - Helpers
+
+    private func usher(path: String, token: String, sig: String) throws -> URL {
+        var c = URLComponents(string: "https://usher.ttvnw.net/\(path)")!
+        c.queryItems = [
+            URLQueryItem(name: "allow_source", value: "true"),
+            URLQueryItem(name: "allow_audio_only", value: "true"),
+            URLQueryItem(name: "fast_bread", value: "true"),
+            URLQueryItem(name: "p", value: String(Int.random(in: 100_000...999_999))),
+            URLQueryItem(name: "player_backend", value: "mediaplayer"),
+            URLQueryItem(name: "playlist_include_framerate", value: "true"),
+            URLQueryItem(name: "reassignments_supported", value: "true"),
+            URLQueryItem(name: "sig", value: sig),
+            URLQueryItem(name: "supported_codecs", value: "avc1"),
+            URLQueryItem(name: "token", value: token),
+        ]
+        guard let url = c.url else { throw APIError.malformed }
+        return url
+    }
+
+    private func attribute(_ key: String, in line: String) -> String? {
+        guard let r = line.range(of: "\(key)=\"") else { return nil }
+        let rest = line[r.upperBound...]
+        guard let end = rest.firstIndex(of: "\"") else { return nil }
+        return String(rest[..<end])
+    }
+
+    private func int(_ v: Any?) -> Int { (v as? NSNumber)?.intValue ?? 0 }
+
+    private func url(_ v: Any?) -> URL? {
+        guard let s = v as? String else { return nil }
+        return URL(string: s)
+    }
+
+    private func date(_ v: Any?) -> Date? {
+        guard let s = v as? String else { return nil }
+        return TwitchAPI.iso.date(from: s)
+    }
+
+    private func parseStream(_ n: [String: Any]) -> StreamItem? {
+        guard let id = n["id"] as? String,
+              let b = n["broadcaster"] as? [String: Any],
+              let login = b["login"] as? String else { return nil }
+        return StreamItem(
+            id: id,
+            title: (n["title"] as? String) ?? "",
+            viewers: int(n["viewersCount"]),
+            previewURL: url(n["previewImageURL"]),
+            userId: (b["id"] as? String) ?? "",
+            login: login,
+            displayName: (b["displayName"] as? String) ?? login,
+            avatarURL: url(b["profileImageURL"]),
+            gameName: (n["game"] as? [String: Any])?["displayName"] as? String
+        )
+    }
+
+    private func parseStreams(_ conn: Any?) -> PageResult<StreamItem> {
+        let edges = (conn as? [String: Any])?["edges"] as? [[String: Any]] ?? []
+        var items: [StreamItem] = []
+        var last: String?
+        for e in edges {
+            last = (e["cursor"] as? String) ?? last
+            if let n = e["node"] as? [String: Any], let s = parseStream(n) { items.append(s) }
+        }
+        return PageResult(items: items, cursor: last)
+    }
+
+    private func parseGames(_ conn: Any?) -> PageResult<GameItem> {
+        let edges = (conn as? [String: Any])?["edges"] as? [[String: Any]] ?? []
+        var items: [GameItem] = []
+        var last: String?
+        for e in edges {
+            last = (e["cursor"] as? String) ?? last
+            guard let n = e["node"] as? [String: Any],
+                  let id = n["id"] as? String,
+                  let name = n["name"] as? String else { continue }
+            items.append(GameItem(
+                id: id,
+                name: name,
+                displayName: (n["displayName"] as? String) ?? name,
+                viewers: int(n["viewersCount"]),
+                boxArtURL: url(n["boxArtURL"])
+            ))
+        }
+        return PageResult(items: items, cursor: last)
+    }
+
+    private func parseChannelItem(_ u: [String: Any]) -> ChannelItem? {
+        guard let id = u["id"] as? String, let login = u["login"] as? String else { return nil }
+        let stream = u["stream"] as? [String: Any]
+        return ChannelItem(
+            id: id,
+            login: login,
+            displayName: (u["displayName"] as? String) ?? login,
+            avatarURL: url(u["profileImageURL"]),
+            isLive: stream != nil,
+            viewers: int(stream?["viewersCount"])
+        )
+    }
+}
