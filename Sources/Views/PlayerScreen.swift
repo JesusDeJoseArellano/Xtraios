@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import Combine
+import CoreMotion
 
 // MARK: - Plain video layer (no AVPlayerViewController, so it always follows the view's size)
 
@@ -76,6 +77,37 @@ final class PlayerModel: ObservableObject {
         if pip.isPictureInPictureActive { pip.stopPictureInPicture() } else { pip.startPictureInPicture() }
     }
 
+    // MARK: Tilt-to-rotate (works regardless of how iOS auto-rotation behaves)
+
+    private let motion = CMMotionManager()
+    private var posture = 0          // 0 unknown, 1 portrait, 2 landscape
+    private var candidate = 0
+    private var candidateCount = 0
+
+    func startMotion() {
+        guard motion.isAccelerometerAvailable, !motion.isAccelerometerActive else { return }
+        motion.accelerometerUpdateInterval = 0.2
+        motion.startAccelerometerUpdates(to: .main) { [weak self] data, _ in
+            guard let a = data?.acceleration else { return }
+            let x = a.x, y = a.y
+            Task { @MainActor [weak self] in self?.handleTilt(x: x, y: y) }
+        }
+    }
+
+    private func handleTilt(x: Double, y: Double) {
+        let sample: Int
+        if abs(x) > 0.75 && abs(y) < 0.55 { sample = 2 }
+        else if y < -0.75 && abs(x) < 0.55 { sample = 1 }
+        else { sample = 0 }
+        guard sample != 0 else { return }
+        if sample == candidate { candidateCount += 1 } else { candidate = sample; candidateCount = 1 }
+        guard candidateCount >= 3, candidate != posture else { return }
+        let previous = posture
+        posture = candidate
+        // Only react when the phone is physically turned, so the fullscreen button isn't undone.
+        if previous != 0 { setOrientation(landscape: candidate == 2) }
+    }
+
     func setOrientation(landscape: Bool) {
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
         let mask: UIInterfaceOrientationMask = landscape ? .landscape : .portrait
@@ -138,6 +170,7 @@ final class PlayerModel: ObservableObject {
     }
 
     func stop() {
+        motion.stopAccelerometerUpdates()
         player.pause()
         player.replaceCurrentItem(with: nil)
         chat.stop()
@@ -207,7 +240,10 @@ struct PlayerScreen: View {
         .toolbar(isLandscapePhone ? .hidden : .visible, for: .tabBar)
         .statusBarHidden(isLandscapePhone)
         .task { await model.start() }
-        .onAppear { scheduleHide() }
+        .onAppear {
+            scheduleHide()
+            model.startMotion()
+        }
         .onDisappear { model.stop() }
     }
 
