@@ -307,18 +307,35 @@ final class TwitchAPI {
     }
 
     func vodMasterURL(id: String) async throws -> URL {
-        let q = """
-        query($id: ID!) {
-          videoPlaybackAccessToken(id: $id, params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }) {
-            value signature
-          }
+        // 1. Try the normal authenticated Usher path first
+        do {
+            let q = """
+            query($id: ID!) {
+              videoPlaybackAccessToken(id: $id, params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }) {
+                value signature
+              }
+            }
+            """
+            let d = try await gql(q, variables: ["id": id])
+            if let t = d["videoPlaybackAccessToken"] as? [String: Any],
+               let value = t["value"] as? String,
+               let sig = t["signature"] as? String {
+                let url = try usher(path: "vod/\(id).m3u8", token: value, sig: sig)
+
+                // Quick check: if Usher returns a usable playlist, use it
+                if let (data, resp) = try? await session.data(from: url),
+                   let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                   let text = String(data: data, encoding: .utf8),
+                   text.contains("#EXT-X-STREAM-INF") {
+                    return url
+                }
+            }
+        } catch {
+            // Fall through to unlocked playlist
         }
-        """
-        let d = try await gql(q, variables: ["id": id])
-        guard let t = d["videoPlaybackAccessToken"] as? [String: Any],
-              let value = t["value"] as? String,
-              let sig = t["signature"] as? String else { throw APIError.malformed }
-        return try usher(path: "vod/\(id).m3u8", token: value, sig: sig)
+
+        // 2. Fallback: reconstruct public CDN playlist (sub-only VODs)
+        return try await TwitchNoSub.unlockedMasterURL(vodID: id)
     }
 
     func clipQualities(slug: String) async throws -> [Quality] {
