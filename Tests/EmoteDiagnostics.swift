@@ -120,8 +120,34 @@ final class EmoteDiagnostics: XCTestCase {
             }.joined(separator: " ")
             log("  \(m.author): \(desc)")
         }
+        // Landscape overlay, built exactly like PlayerScreen.chatPanel.
+        let overlay = ChatView(chat: chat, overlay: true)
+            .environment(\.colorScheme, .dark)
+            .environment(\.dynamicTypeSize, .large)
+            .shadow(color: .black.opacity(0.9), radius: 2, x: 0, y: 0)
+            .allowsHitTesting(false)
+            .frame(width: 250, height: 380)
+            .background(Color(red: 0.2, green: 0.35, blue: 0.3))
+        host.isHidden = true
+        try await snapshot(overlay, size: CGSize(width: 250, height: 380), name: "overlay", wait: 6)
         chat.stop()
-        _ = host
+    }
+
+    // MARK: 5. FFZ modifier emotes, raw
+
+    func test5_ffzRaw() async throws {
+        log("=== 5. FFZ raw ===")
+        let (data, _) = try await URLSession.shared.data(from: URL(string: "https://api.frankerfacez.com/v1/set/global")!)
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let sets = obj?["sets"] as? [String: Any] ?? [:]
+        for (_, v) in sets {
+            for e in (v as? [String: Any])?["emoticons"] as? [[String: Any]] ?? [] {
+                let name = e["name"] as? String ?? "?"
+                let interesting = (e["modifier"] as? Bool) == true || e["animated"] != nil || name.hasPrefix("ffz")
+                guard interesting else { continue }
+                log("ffz \(name): modifier=\(e["modifier"] ?? "nil") modifier_flags=\(e["modifier_flags"] ?? "nil") hidden=\(e["hidden"] ?? "nil") animated=\(e["animated"] != nil && !(e["animated"] is NSNull)) urls=\((e["urls"] as? [String: Any])?["1"] ?? "nil")")
+            }
+        }
     }
 
     // MARK: Helpers
@@ -155,6 +181,13 @@ final class EmoteDiagnostics: XCTestCase {
         for i in 0..<2 {
             let png = renderer.pngData { _ in _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
             try? png.write(to: dir.appendingPathComponent("\(name)_\(i).png"))
+            let b64 = png.base64EncodedString()
+            var start = b64.startIndex, chunk = 0
+            while start < b64.endIndex {
+                let end = b64.index(start, offsetBy: 30000, limitedBy: b64.endIndex) ?? b64.endIndex
+                print("DIAGPNG \(name)_\(i) \(chunk) \(b64[start..<end])")
+                start = end; chunk += 1
+            }
             await sleep(0.35)
         }
         return window
