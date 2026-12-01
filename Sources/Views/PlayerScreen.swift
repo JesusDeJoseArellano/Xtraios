@@ -39,10 +39,9 @@ enum PlayerSettings {
     static var lowLatency: Bool {
         UserDefaults.standard.object(forKey: "player.lowLatency") as? Bool ?? true
     }
-    /// How far behind the live edge to play when Low Latency is on (nil = AVPlayer's choice).
-    nonisolated(unsafe) static var liveOffset: Double? = nil
-    /// How many of Twitch's prefetch segments to use when Low Latency is on.
-    nonisolated(unsafe) static var prefetchCount = 0
+    /// How many of Twitch's prefetch segments to use with Low Latency. Measured on live streams:
+    /// 0 → ~8 s behind live, 1 → ~5 s, 2 → ~3–4 s but with stalls and CoreMedia errors.
+    static let prefetchCount = 1
 }
 
 // MARK: - Model
@@ -285,12 +284,7 @@ final class PlayerModel: ObservableObject {
     }
 
     private func play(_ url: URL) {
-        let item = AVPlayerItem(url: url)
-        if request.kind == .live, PlayerSettings.lowLatency, let offset = PlayerSettings.liveOffset {
-            item.automaticallyPreservesTimeOffsetFromLive = true
-            item.configuredTimeOffsetFromLive = CMTime(seconds: offset, preferredTimescale: 600)
-        }
-        player.replaceCurrentItem(with: item)
+        player.replaceCurrentItem(with: AVPlayerItem(url: url))
         player.play()
         captionOptions = []
         selectedCaption = nil

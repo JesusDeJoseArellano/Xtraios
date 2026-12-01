@@ -6,12 +6,11 @@ import AVFoundation
 final class LatencyDiagnostics: XCTestCase {
     func log(_ s: String) { print("DIAG: " + s) }
 
-    func measure(_ label: String, lowLatency: Bool, offset: Double?, prefetch: Int = 0, seconds: Int = 120) async throws {
-        UserDefaults.standard.set(lowLatency, forKey: "player.lowLatency")
-        PlayerSettings.liveOffset = offset
-        PlayerSettings.prefetchCount = prefetch
-        let top = try await TwitchAPI.shared.topStreams(first: 1, after: nil)
-        let m = PlayerModel(request: top.items[0].request)
+    func measure(_ label: String, index: Int, seconds: Int = 90) async throws {
+        let top = try await TwitchAPI.shared.topStreams(first: 5, after: nil)
+        guard top.items.count > index else { return }
+        log("[\(label)] channel \(top.items[index].login)")
+        let m = PlayerModel(request: top.items[index].request)
         await m.start()
         var lats: [Double] = []
         var lastDate: Date?
@@ -44,10 +43,24 @@ final class LatencyDiagnostics: XCTestCase {
                    label, avg, lats.min() ?? 0, lats.max() ?? 0,
                    m.player.currentItem?.accessLog()?.events.last?.numberOfStalls ?? -1, backJumps, frozen))
         m.stop()
-        UserDefaults.standard.removeObject(forKey: "player.lowLatency")
-        PlayerSettings.liveOffset = nil
     }
 
-    func test1_targetOnly() async throws { try await measure("target only", lowLatency: true, offset: nil, prefetch: 0) }
-    func test2_prefetch1() async throws { try await measure("prefetch 1", lowLatency: true, offset: nil, prefetch: 1) }
+    func test1() async throws { try await measure("stream 2", index: 1) }
+    func test2() async throws { try await measure("stream 3", index: 2) }
+    func test3_qualitySwitch() async throws {
+        let top = try await TwitchAPI.shared.topStreams(first: 1, after: nil)
+        let m = PlayerModel(request: top.items[0].request)
+        await m.start()
+        try await Task.sleep(nanoseconds: 15_000_000_000)
+        for q in m.videoQualities.prefix(3) {
+            m.select(q)
+            try await Task.sleep(nanoseconds: 15_000_000_000)
+            let item = m.player.currentItem
+            let lat = item?.currentDate().map { Date().timeIntervalSince($0) } ?? -1
+            log(String(format: "[switch] %@ latency=%.1fs size=%.0f failed=%@ errors=%@", q.name, lat,
+                       item?.presentationSize.height ?? 0, item?.status == .failed ? "YES" : "no",
+                       Set((item?.errorLog()?.events ?? []).map { "\($0.errorStatusCode)" }).sorted().joined(separator: ",")))
+        }
+        m.stop()
+    }
 }
