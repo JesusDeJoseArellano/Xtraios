@@ -178,6 +178,8 @@ struct PlayerScreen: View {
     @StateObject private var model: PlayerModel
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var showControls = true
+    @State private var showChat = false
+    private let chatPanelWidth: CGFloat = 320
     @State private var hideTask: Task<Void, Never>?
 
     init(request: PlaybackRequest) {
@@ -190,7 +192,7 @@ struct PlayerScreen: View {
         // One layout for both orientations, so the player view is never torn down on rotation
         // (rotating into fullscreen used to destroy it and break playback).
         GeometryReader { geo in
-            VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 playerArea
                     .frame(
                         width: geo.size.width,
@@ -207,7 +209,19 @@ struct PlayerScreen: View {
                     }
                 }
             }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            .overlay(alignment: .bottomTrailing) {
+                if isLandscapePhone && showChat && model.request.kind == .live {
+                    // Transparent chat drawn over the video; taps pass through to the video.
+                    ChatView(chat: model.chat, overlay: true)
+                        .environment(\.colorScheme, .dark)
+                        .shadow(color: .black.opacity(0.9), radius: 2, x: 0, y: 0)
+                        .frame(width: chatPanelWidth, height: geo.size.height * 0.6)
+                        .padding(.trailing, 28)
+                        .padding(.bottom, 56)
+                        .allowsHitTesting(false)
+                }
+            }
         }
         .ignoresSafeArea(.container, edges: isLandscapePhone ? .all : [])
         .background(Color.black.opacity(isLandscapePhone ? 1 : 0))
@@ -304,6 +318,14 @@ struct PlayerScreen: View {
                             }
                         } label: {
                             Image(systemName: "slider.horizontal.3")
+                        }
+                    }
+                    if isLandscapePhone && model.request.kind == .live {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) { showChat.toggle() }
+                            scheduleHide()
+                        } label: {
+                            Image(systemName: showChat ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
                         }
                     }
                     if model.pip != nil {
