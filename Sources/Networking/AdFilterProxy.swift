@@ -86,30 +86,36 @@ actor BackupState {
     func cleanPlaylist(matching name: String) async -> (text: String, source: String)? {
         let target = primary.first { $0.name == name }
         if let good = lastGoodType, let entry = types.first(where: { $0.type == good }),
-           let text = await clean(entry, target: target, name: name) {
-            return (text, good)
+           let hit = await clean(entry, target: target, name: name), hit.exact {
+            return (hit.text, good)
         }
+        // Ask the others at the same time, then take the best one: the same quality if a backup
+        // has it, otherwise the first in priority order (embed, popout, then the low-res autoplay).
         let others = types.filter { $0.type != lastGoodType }
-        let found: (String, String)? = await withTaskGroup(of: (String, String)?.self) { group in
+        let results: [(text: String, type: String, exact: Bool)] = await withTaskGroup(of: (String, String, Bool)?.self) { group in
             for entry in others {
-                group.addTask { await self.clean(entry, target: target, name: name).map { ($0, entry.type) } }
+                group.addTask { await self.clean(entry, target: target, name: name).map { ($0.text, entry.type, $0.exact) } }
             }
-            for await result in group {
-                if let result { group.cancelAll(); return result }
-            }
+            var all: [(text: String, type: String, exact: Bool)] = []
+            for await r in group { if let r { all.append(r) } }
+            return all
+        }
+        let rank = { (t: String) in self.types.firstIndex { $0.type == t } ?? 99 }
+        guard let found = results.sorted(by: { ($0.exact ? 0 : 1, rank($0.type)) < ($1.exact ? 0 : 1, rank($1.type)) }).first else {
+            lastGoodType = nil
             return nil
         }
-        guard let found else { lastGoodType = nil; return nil }
-        lastGoodType = found.1
-        return (found.0, found.1)
+        lastGoodType = found.type
+        return (found.text, found.type)
     }
 
-    private func clean(_ entry: (type: String, platform: String), target: HLSVariant?, name: String) async -> String? {
+    /// An ad-free playlist from one backup type, and whether it's exactly the requested quality.
+    private func clean(_ entry: (type: String, platform: String), target: HLSVariant?, name: String) async -> (text: String, exact: Bool)? {
         guard let variants = await variants(type: entry.type, platform: entry.platform),
               let pick = best(in: variants, target: target, name: name),
               let text = try? await AdFilterProxy.fetchText(pick.url),
               !text.contains("stitched") else { return nil }
-        return text
+        return (text, pick.name == name)
     }
 
     private func variants(type: String, platform: String) async -> [HLSVariant]? {
