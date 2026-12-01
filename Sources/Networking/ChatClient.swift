@@ -33,6 +33,7 @@ final class ChatClient: ObservableObject {
     @Published private(set) var messages: [ChatMessage] = []
     @Published private(set) var status = "Connecting to chat…"
     @Published private(set) var emoteCount = 0
+    @Published private(set) var emoteSummary = ""
 
     private var loadTask: Task<Void, Never>?
     private var task: URLSessionWebSocketTask?
@@ -63,6 +64,7 @@ final class ChatClient: ObservableObject {
             guard let self = self, !Task.isCancelled, !self.stopped else { return }
             self.thirdParty = map
             self.emoteCount = map.count
+            self.emoteSummary = await EmoteService.shared.summary
             self.status = "Connecting to chat…"
             self.open()
 
