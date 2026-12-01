@@ -327,9 +327,12 @@ final class AdFilterProxy: @unchecked Sendable {
         return out.joined(separator: "\n") + "\n"
     }
 
+    /// TEMP diagnostics: pretend every primary playlist has ads.
+    nonisolated(unsafe) static var debugForceAds = false
+
     private func mediaPlaylist(_ upstream: URL, name: String) async throws -> String {
         let text = try await Self.fetchText(upstream)
-        guard text.contains("stitched") else {
+        guard text.contains("stitched") || Self.debugForceAds else {
             await report(false)
             return text
         }
