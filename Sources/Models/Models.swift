@@ -64,7 +64,8 @@ struct VideoItem: Identifiable, Hashable {
     let channelName: String
 
     var request: PlaybackRequest {
-        PlaybackRequest(kind: .vod, id: id, title: title, channelName: channelName)
+        PlaybackRequest(kind: .vod, id: id, title: title, channelName: channelName,
+                        thumbnailURL: thumbnailURL, lengthSeconds: lengthSeconds)
     }
 }
 
@@ -94,6 +95,9 @@ struct PlaybackRequest: Hashable {
     let title: String
     let channelName: String
     var userId: String? = nil
+    /// VODs: shown in Continue Watching.
+    var thumbnailURL: URL? = nil
+    var lengthSeconds: Int? = nil
 }
 
 struct Quality: Identifiable, Hashable {

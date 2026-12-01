@@ -33,7 +33,9 @@ struct PlaylistStitcher {
     private var lastSource: String?
     /// Ads were skipped since the last appended segment.
     private var pendingGap = false
-    private let maxWindow = 20
+    /// Segments kept in the playlist. Twitch segments are ~2 s, so this lets you rewind up to
+    /// ~15 minutes of what was played since opening the stream (live rewind).
+    private let maxWindow = 450
     private var lowLatency = false
     private var realTarget = 0
 

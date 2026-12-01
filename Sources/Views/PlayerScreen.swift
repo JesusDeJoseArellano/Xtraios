@@ -59,12 +59,25 @@ final class PlayerModel: ObservableObject {
     @Published var blockingAds = false
     @Published var isPlaying = false
     @Published var notice: String?
-    /// Playback position and length in seconds (VODs and clips; used by the seek bar).
+    /// Playback position and length in seconds, used by the seek bar. For live streams these
+    /// cover the rewindable window: 0 is the oldest point kept, `duration` is live.
     @Published private(set) var currentTime: Double = 0
     @Published private(set) var duration: Double = 0
+    /// Where the seekable range starts in the item's own timeline (non-zero for live).
+    private var seekStart: Double = 0
     /// While the user drags the seek bar, the periodic observer doesn't move the thumb.
     var isScrubbing = false
     private var timeObserver: Any?
+    private var lastHistorySave = Date.distantPast
+
+    // VOD extras
+    @Published private(set) var chapters: [VodChapter] = []
+    @Published private(set) var storyboard: Storyboard?
+
+    // Playback speed and sleep timer
+    @Published private(set) var rate: Float = 1
+    @Published private(set) var sleepEndsAt: Date?
+    private var sleepTask: Task<Void, Never>?
     @Published var pip: AVPictureInPictureController? {
         didSet { applyPiPPolicy() }
     }
@@ -96,38 +109,93 @@ final class PlayerModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in self?.isPlaying = (status != .paused) }
             .store(in: &cancellables)
-        if request.kind != .live {
-            timeObserver = player.addPeriodicTimeObserver(
-                forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
-                queue: .main
-            ) { [weak self] time in
-                Task { @MainActor in self?.updateTime(time) }
-            }
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] time in
+            Task { @MainActor in self?.updateTime(time) }
         }
     }
 
     private func updateTime(_ time: CMTime) {
         guard let item = player.currentItem else { return }
-        var total = item.duration.isNumeric ? item.duration.seconds : 0
-        // VODs that are still being recorded have no fixed length; use what can be reached.
-        if total <= 0, let range = item.seekableTimeRanges.last?.timeRangeValue {
-            total = range.end.seconds
+        if request.kind == .live {
+            guard let range = item.seekableTimeRanges.last?.timeRangeValue,
+                  range.start.isNumeric, range.duration.isNumeric else { return }
+            seekStart = range.start.seconds
+            let total = range.duration.seconds
+            if total.isFinite, abs(total - duration) > 0.25 { duration = total }
+        } else {
+            var total = item.duration.isNumeric ? item.duration.seconds : 0
+            // VODs that are still being recorded have no fixed length; use what can be reached.
+            if total <= 0, let range = item.seekableTimeRanges.last?.timeRangeValue {
+                total = range.end.seconds
+            }
+            if total.isFinite, total > 0, total != duration { duration = total }
         }
-        if total.isFinite, total > 0, total != duration { duration = total }
-        if !isScrubbing, time.isNumeric { currentTime = max(0, time.seconds) }
+        if !isScrubbing, time.isNumeric { currentTime = min(max(0, time.seconds - seekStart), max(duration, 0)) }
+
+        if request.kind == .vod, isPlaying, Date().timeIntervalSince(lastHistorySave) > 10 {
+            saveHistory()
+        }
     }
+
+    private func saveHistory() {
+        guard request.kind == .vod, currentTime > 0 else { return }
+        lastHistorySave = Date()
+        WatchHistory.shared.record(request, position: currentTime, duration: duration)
+    }
+
+    /// Live streams can be rewound once enough has been kept; VODs and clips once loaded.
+    var canSeek: Bool {
+        request.kind == .live ? duration > 60 : duration > 0
+    }
+
+    /// Seconds behind live (live streams only).
+    var behindLive: Double { max(0, duration - currentTime) }
 
     func seek(to seconds: Double) {
         let target = min(max(0, seconds), duration > 0 ? duration : seconds)
         currentTime = target
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
-                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+        let time = CMTime(seconds: target + seekStart, preferredTimescale: 600)
+        // A seek with a completion handler throws if the item isn't ready yet.
+        guard player.currentItem?.status == .readyToPlay else {
+            player.seek(to: time)
+            isScrubbing = false
+            return
+        }
+        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in self?.isScrubbing = false }
         }
     }
 
     func skip(by seconds: Double) {
         seek(to: currentTime + seconds)
+    }
+
+    func setRate(_ value: Float) {
+        rate = value
+        player.defaultRate = value
+        if player.timeControlStatus != .paused { player.rate = value }
+    }
+
+    /// Pauses playback after `minutes`; nil turns the timer off.
+    func setSleepTimer(minutes: Int?) {
+        sleepTask?.cancel()
+        guard let minutes else { sleepEndsAt = nil; return }
+        let end = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        sleepEndsAt = end
+        sleepTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.player.pause()
+            self.sleepEndsAt = nil
+        }
+    }
+
+    /// The chapter playing at `seconds`, if the VOD has chapters.
+    func chapter(at seconds: Double) -> VodChapter? {
+        chapters.last { $0.start <= seconds }
     }
 
     func togglePlay() {
@@ -137,6 +205,7 @@ final class PlayerModel: ObservableObject {
     func goLive() {
         if let range = player.currentItem?.seekableTimeRanges.last?.timeRangeValue {
             player.seek(to: range.end)
+            currentTime = duration
         }
         player.play()
     }
@@ -189,7 +258,19 @@ final class PlayerModel: ObservableObject {
                 let url = try await api.vodMasterURL(id: request.id)
                 master = url
                 play(url)
+                if let resume = WatchHistory.shared.resumePosition(for: request.id) {
+                    player.seek(to: CMTime(seconds: resume, preferredTimescale: 600))
+                    currentTime = resume
+                }
                 startReplayChat()
+                let id = request.id
+                Task { [weak self] in
+                    let extras = await TwitchAPI.shared.vodExtras(id: id)
+                    self?.chapters = extras.chapters
+                    if let url = extras.storyboard {
+                        self?.storyboard = await Storyboard.load(from: url)
+                    }
+                }
                 qualities = (try? await api.variants(master: url)) ?? []
             case .clip:
                 let list = try await api.clipQualities(slug: request.id)
@@ -318,6 +399,8 @@ final class PlayerModel: ObservableObject {
     }
 
     func stop() {
+        saveHistory()
+        sleepTask?.cancel()
         if let observer = timeObserver {
             player.removeTimeObserver(observer)
             timeObserver = nil
@@ -398,6 +481,10 @@ struct PlayerScreen: View {
     @State private var hideTask: Task<Void, Never>?
     /// Seek bar position while dragging (nil when not dragging).
     @State private var scrubTime: Double?
+    @State private var previewImage: UIImage?
+    /// Double-tap skip indicator: true = forward, false = back.
+    @State private var skipFlash: Bool?
+    @State private var skipFlashTask: Task<Void, Never>?
 
     init(request: PlaybackRequest) {
         _model = StateObject(wrappedValue: PlayerModel(request: request))
@@ -592,9 +679,22 @@ struct PlayerScreen: View {
                     .multilineTextAlignment(.center)
                     .padding()
             }
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture { toggleControls() }
+            // Tap: show/hide controls. Double-tap the left or right half: skip 10 s.
+            HStack(spacing: 0) {
+                tapZone(forward: false)
+                tapZone(forward: true)
+            }
+            if let forward = skipFlash {
+                Label("10s", systemImage: forward ? "goforward.10" : "gobackward.10")
+                    .font(.headline)
+                    .foregroundColor(.white)
+                    .padding(12)
+                    .background(Circle().fill(Color.black.opacity(0.45)))
+                    .frame(maxWidth: .infinity, alignment: forward ? .trailing : .leading)
+                    .padding(.horizontal, 40)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
             if let notice = model.notice {
                 Text(notice)
                     .font(.caption2)
@@ -613,6 +713,23 @@ struct PlayerScreen: View {
             if showControls { controls }
         }
         .clipped()
+    }
+
+    private func tapZone(forward: Bool) -> some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                guard model.canSeek else { toggleControls(); return }
+                model.skip(by: forward ? 10 : -10)
+                skipFlashTask?.cancel()
+                withAnimation(.easeOut(duration: 0.15)) { skipFlash = forward }
+                skipFlashTask = Task {
+                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    if Task.isCancelled { return }
+                    withAnimation(.easeOut(duration: 0.25)) { skipFlash = nil }
+                }
+            }
+            .onTapGesture { toggleControls() }
     }
 
     private func toggleControls() {
@@ -670,7 +787,7 @@ struct PlayerScreen: View {
                 HStack(spacing: 18) {
                     if model.request.kind == .live {
                         Button { model.goLive(); scheduleHide() } label: {
-                            Label("Live", systemImage: "dot.radiowaves.left.and.right")
+                            Label(model.behindLive > 10 ? "Go live" : "Live", systemImage: "dot.radiowaves.left.and.right")
                                 .font(.footnote.weight(.semibold))
                         }
                     }
@@ -711,14 +828,14 @@ struct PlayerScreen: View {
         }
     }
 
-    /// VODs and clips get a seek bar once their length is known.
-    private var canSeek: Bool {
-        model.request.kind != .live && model.duration > 0
-    }
+    private var canSeek: Bool { model.canSeek }
 
     private var seekBar: some View {
-        HStack(spacing: 10) {
-            Text(formatTime(scrubTime ?? model.currentTime))
+        let shown = scrubTime ?? model.currentTime
+        let live = model.request.kind == .live
+        return HStack(spacing: 10) {
+            // Live: how far behind live you are.
+            Text(live ? "-" + formatTime(model.duration - shown) : formatTime(shown))
             Slider(
                 value: Binding(
                     get: { scrubTime ?? model.currentTime },
@@ -741,11 +858,75 @@ struct PlayerScreen: View {
                 }
             )
             .tint(.white)
-            Text(formatTime(model.duration))
+            .overlay { chapterTicks.allowsHitTesting(false) }
+            .overlay { scrubPreview.allowsHitTesting(false) }
+            Text(live ? "LIVE" : formatTime(model.duration))
         }
         .font(.caption.monospacedDigit())
         .foregroundColor(.white)
         .padding(.horizontal, 16)
+        .onChange(of: scrubTime) { time in
+            guard let time, let storyboard = model.storyboard else { previewImage = nil; return }
+            Task {
+                let image = await storyboard.thumbnail(at: time)
+                if scrubTime != nil { previewImage = image }
+            }
+        }
+    }
+
+    /// The slider's track is inset by about the thumb's radius at each end.
+    private let thumbInset: CGFloat = 14
+
+    private func trackX(_ seconds: Double, width: CGFloat) -> CGFloat {
+        guard model.duration > 0 else { return thumbInset }
+        let f = min(max(seconds / model.duration, 0), 1)
+        return thumbInset + (width - 2 * thumbInset) * f
+    }
+
+    /// Marks where each chapter starts.
+    private var chapterTicks: some View {
+        GeometryReader { g in
+            ForEach(model.chapters.filter { $0.start > 1 }) { c in
+                Capsule()
+                    .fill(Color.white.opacity(0.85))
+                    .frame(width: 2, height: 10)
+                    .position(x: trackX(c.start, width: g.size.width), y: g.size.height / 2)
+            }
+        }
+    }
+
+    /// Thumbnail and chapter name above the thumb while dragging.
+    @ViewBuilder
+    private var scrubPreview: some View {
+        if let time = scrubTime, model.request.kind == .vod,
+           previewImage != nil || model.chapter(at: time) != nil {
+            GeometryReader { g in
+                let width: CGFloat = 160
+                VStack(spacing: 4) {
+                    if let image = previewImage {
+                        Image(uiImage: image)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: width, height: width * 9 / 16)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white, lineWidth: 1.5))
+                    }
+                    if let chapter = model.chapter(at: time) {
+                        Text(chapter.title)
+                            .font(.caption2.weight(.semibold))
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.black.opacity(0.6)))
+                    }
+                }
+                .frame(width: width)
+                .position(
+                    x: min(max(trackX(time, width: g.size.width), width / 2), g.size.width - width / 2),
+                    y: -(previewImage != nil ? 62 : 14)
+                )
+            }
+        }
     }
 
     private func formatTime(_ seconds: Double) -> String {

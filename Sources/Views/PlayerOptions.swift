@@ -40,6 +40,48 @@ struct PlayerOptionsSheet: View {
                     }
                 }
 
+                Section("Playback") {
+                    if model.request.kind != .live {
+                        Picker("Speed", selection: Binding(
+                            get: { model.rate },
+                            set: { model.setRate($0) })) {
+                            ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 1.75, 2], id: \.self) { r in
+                                Text(r == 1 ? "Normal" : String(format: "%g×", r)).tag(r)
+                            }
+                        }
+                    }
+                    Picker(selection: Binding(
+                        get: { model.sleepEndsAt == nil ? 0 : -1 },
+                        set: { model.setSleepTimer(minutes: $0 > 0 ? $0 : nil) })) {
+                        Text("Off").tag(0)
+                        if model.sleepEndsAt != nil { Text("On").tag(-1) }
+                        ForEach([15, 30, 45, 60, 90, 120], id: \.self) { m in
+                            Text(m < 60 ? "\(m) minutes" : (m == 60 ? "1 hour" : String(format: "%g hours", Double(m) / 60))).tag(m)
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Sleep Timer")
+                            if let end = model.sleepEndsAt {
+                                Text(timerInterval: Date()...max(end, Date()), countsDown: true)
+                                    .font(.footnote.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if !model.chapters.isEmpty {
+                        NavigationLink {
+                            ChaptersView(model: model)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Chapters")
+                                Text(model.chapter(at: model.currentTime)?.title ?? "\(model.chapters.count)")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
                 Section("Viewing Options") {
                     if model.request.kind == .live {
                         Toggle("Chat Only", isOn: Binding(
@@ -146,6 +188,39 @@ struct ChatSettingsView: View {
             }
         }
         .navigationTitle("Chat Settings")
+    }
+}
+
+// MARK: - Chapters
+
+struct ChaptersView: View {
+    @ObservedObject var model: PlayerModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        List(model.chapters) { chapter in
+            Button {
+                model.seek(to: chapter.start)
+                dismiss()
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(chapter.title)
+                        Text(Fmt.duration(Int(chapter.start)) +
+                             (chapter.duration > 0 ? " · " + Fmt.duration(Int(chapter.duration)) : ""))
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if model.chapter(at: model.currentTime) == chapter {
+                        Image(systemName: "speaker.wave.2.fill").foregroundStyle(.tint)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .foregroundColor(.primary)
+        }
+        .navigationTitle("Chapters")
     }
 }
 

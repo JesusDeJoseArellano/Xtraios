@@ -94,6 +94,7 @@ extension ChannelDetail: Identifiable {}
 
 struct FollowingView: View {
     @ObservedObject private var store = FollowStore.shared
+    @ObservedObject private var history = WatchHistory.shared
     @State private var details: [ChannelDetail] = []
     @State private var isLoading = false
 
@@ -113,7 +114,7 @@ struct FollowingView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if store.channels.isEmpty {
+                if store.channels.isEmpty && history.continueWatching.isEmpty {
                     VStack(spacing: 8) {
                         Image(systemName: "heart").font(.largeTitle)
                         Text("No followed channels yet").font(.headline)
@@ -122,6 +123,8 @@ struct FollowingView: View {
                     .foregroundStyle(.secondary)
                 } else {
                     ScrollView {
+                        ContinueWatchingRow()
+
                         LazyVGrid(
                             columns: [GridItem(.adaptive(minimum: 320), spacing: 14, alignment: .top)],
                             spacing: 18
