@@ -144,6 +144,12 @@ final class AuthStore: ObservableObject {
         return await refresh()
     }
 
+    /// Client id + token for Twitch's internal API as the logged-in user (nil when logged out).
+    func gqlAuth() async -> (clientId: String, token: String)? {
+        guard let token = await validToken() else { return nil }
+        return (tokenClientId, token)
+    }
+
     private func validate(_ token: String) async -> Bool {
         var req = URLRequest(url: URL(string: "https://id.twitch.tv/oauth2/validate")!)
         req.setValue("OAuth \(token)", forHTTPHeaderField: "Authorization")

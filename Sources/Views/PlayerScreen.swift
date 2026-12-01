@@ -51,6 +51,7 @@ final class PlayerModel: ObservableObject {
     let player = AVPlayer()
     let request: PlaybackRequest
     let chat = ChatClient()
+    let hermes = HermesClient()
 
     @Published var qualities: [Quality] = []
     @Published var selected: Quality?   // nil means Auto
@@ -418,6 +419,7 @@ final class PlayerModel: ObservableObject {
         player.pause()
         player.replaceCurrentItem(with: nil)
         chat.stop()
+        hermes.stop()
         proxy?.stop()
         proxy = nil
     }
@@ -447,6 +449,7 @@ final class PlayerModel: ObservableObject {
                 return self.player.currentItem?.currentDate()
             }
             chat.connect(login: login, userId: id)
+            if let id { hermes.connect(channelId: id, channelLogin: login) }
         }
     }
 
@@ -490,6 +493,8 @@ struct PlayerScreen: View {
     @AppStorage("player.videoStats") private var videoStats = false
     @AppStorage("player.adStats") private var adStats = false
     @State private var showOptions = false
+    /// A raid target to open (Join button, or automatically).
+    @State private var raidTarget: PlaybackRequest?
     @Environment(\.scenePhase) private var scenePhase
     private let insetX: CGFloat = 50
     private let insetY: CGFloat = 16
@@ -525,6 +530,9 @@ struct PlayerScreen: View {
                 if !isLandscapePhone || model.chatOnly {
                     infoBar
                     Divider()
+                    if model.request.kind == .live {
+                        EventBanner(hermes: model.hermes) { openRaid($0) }
+                    }
                     if model.hasChat {
                         ChatView(chat: model.chat)
                             .environment(\.dynamicTypeSize, chatTextSize)
@@ -542,6 +550,11 @@ struct PlayerScreen: View {
         }
         .sheet(isPresented: $showOptions) {
             PlayerOptionsSheet(model: model)
+        }
+        .navigationDestination(isPresented: Binding(
+            get: { raidTarget != nil },
+            set: { if !$0 { raidTarget = nil } })) {
+            if let target = raidTarget { PlayerScreen(request: target) }
         }
         .onChange(of: model.chatOnly) { on in
             if on && isLandscapePhone { model.setOrientation(landscape: false) }
@@ -565,6 +578,11 @@ struct PlayerScreen: View {
     }
 
     private func clamp(_ v: Double, _ lo: Double, _ hi: Double) -> Double { min(max(v, lo), hi) }
+
+    private func openRaid(_ raid: HermesClient.Raid) {
+        model.hermes.raid = nil
+        raidTarget = PlaybackRequest(kind: .live, id: raid.targetLogin, title: "", channelName: raid.targetName)
+    }
 
     private var chatTextSize: DynamicTypeSize {
         switch chatText {
@@ -726,6 +744,12 @@ struct PlayerScreen: View {
                     .padding(isLandscapePhone ? 16 : 8)
             }
             if showControls { controls }
+            if isLandscapePhone && model.request.kind == .live {
+                EventBanner(hermes: model.hermes, raidOnly: true) { openRaid($0) }
+                    .frame(maxWidth: 420)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 8)
+            }
         }
         .clipped()
     }

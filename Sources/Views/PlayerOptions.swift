@@ -172,6 +172,9 @@ struct ChatSettingsView: View {
     @AppStorage("chat.statusLine") private var statusLine = true
     @AppStorage("chat.mentionNames") private var mentionNames = ""
     @AppStorage("chat.blockedWords") private var blockedWords = ""
+    @AppStorage("chat.autoClaim") private var autoClaim = true
+    @AppStorage("chat.followRaids") private var followRaids = false
+    @AppStorage("chat.showPolls") private var showPolls = true
     @State private var blockedUsers = ChatFilters.blockedUsers
 
     var body: some View {
@@ -212,6 +215,15 @@ struct ChatSettingsView: View {
             Section {
                 Toggle("Show Timestamps", isOn: $timestamps)
                 Toggle("Animated Emotes", isOn: $animatedEmotes)
+            }
+            Section {
+                Toggle("Auto-claim channel points bonus", isOn: $autoClaim)
+                Toggle("Follow raids automatically", isOn: $followRaids)
+                Toggle("Show polls & predictions", isOn: $showPolls)
+            } header: {
+                Text("Live events")
+            } footer: {
+                Text("Channel points need you to be logged in. Twitch may refuse claims from apps other than its own; Xtra shows \"Couldn't claim bonus\" when that happens.")
             }
             Section {
                 Toggle("Show Status Line", isOn: $statusLine)
