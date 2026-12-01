@@ -188,6 +188,14 @@ struct PlayerScreen: View {
             }
             Spacer(minLength: 0)
 
+            if model.request.kind == .live {
+                FollowButton(
+                    login: model.request.id,
+                    displayName: model.request.channelName,
+                    avatarURL: nil
+                )
+            }
+
             if !model.qualities.isEmpty {
                 Menu {
                     if model.request.kind != .clip {
