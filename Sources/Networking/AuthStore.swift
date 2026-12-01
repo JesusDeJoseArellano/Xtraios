@@ -1,9 +1,11 @@
 import Foundation
 import Security
 
-/// Twitch login with the OAuth device code flow, using the user's own Twitch developer app
-/// (a "Public" client registered at dev.twitch.tv). The app shows a code, the user approves it
-/// on twitch.tv/activate, and the app receives a token. Tokens live in the Keychain.
+/// Twitch login. Three ways, like Xtra for Android:
+/// - Device code with Twitch's own TV app client id (default; no setup).
+/// - Signing in on twitch.tv inside the app and keeping the website's "auth-token" cookie.
+/// - Device code with the user's own Twitch developer app (optional override).
+/// Tokens live in the Keychain, along with the client id they were issued to.
 @MainActor
 final class AuthStore: ObservableObject {
     static let shared = AuthStore()
@@ -28,7 +30,28 @@ final class AuthStore: ObservableObject {
         }
     }
 
-    static let scopes = "chat:read chat:edit user:read:follows"
+    /// Twitch's Android TV app (what Xtra for Android uses for device code login).
+    static let twitchAppClientId = "ue6666qo983tsx6so1t0vnawi233wa"
+    /// Twitch's website (tokens from the twitch.tv login cookie belong to it).
+    static let webClientId = "kimne78kx3ncx6brgo4mv6wki5h1ko"
+    /// Scopes for your own developer app.
+    static let ownScopes = "chat:read chat:edit user:read:follows"
+    /// Scopes Xtra requests from Twitch's TV app (first-party tokens can also chat).
+    static let twitchAppScopes = "channel_read chat:read user_blocks_edit user_blocks_read user_follows_edit user_read"
+
+    /// Device code login uses your Client ID if set, otherwise Twitch's app.
+    private var deviceClientId: String {
+        let own = clientId.trimmingCharacters(in: .whitespaces)
+        return own.isEmpty ? Self.twitchAppClientId : own
+    }
+    private var deviceScopes: String {
+        deviceClientId == Self.twitchAppClientId ? Self.twitchAppScopes : Self.ownScopes
+    }
+    /// The client id the current token belongs to.
+    private var tokenClientId: String {
+        get { UserDefaults.standard.string(forKey: "auth.tokenClientId") ?? deviceClientId }
+        set { UserDefaults.standard.set(newValue, forKey: "auth.tokenClientId") }
+    }
 
     @Published var clientId: String {
         didSet { UserDefaults.standard.set(clientId.trimmingCharacters(in: .whitespaces), forKey: "auth.clientId") }
@@ -48,13 +71,14 @@ final class AuthStore: ObservableObject {
     // MARK: Device code flow
 
     func startLogin() async throws -> DeviceCode {
-        let id = clientId.trimmingCharacters(in: .whitespaces)
-        guard !id.isEmpty else { throw AuthError.noClientId }
-        let json = try await post("https://id.twitch.tv/oauth2/device", ["client_id": id, "scopes": Self.scopes])
+        let id = deviceClientId
+        let json = try await post("https://id.twitch.tv/oauth2/device", ["client_id": id, "scopes": deviceScopes])
         guard let device = json["device_code"] as? String,
               let user = json["user_code"] as? String,
               let uri = (json["verification_uri"] as? String).flatMap(URL.init(string:)) else {
-            throw AuthError.server(json["message"] as? String ?? "Twitch didn't return a code. Check the Client ID and that the app is a Public client.")
+            throw AuthError.server(json["message"] as? String ?? (id == Self.twitchAppClientId
+                ? "Twitch didn't return a code. Try \"Sign in on twitch.tv\" instead."
+                : "Twitch didn't return a code. Check the Client ID and that the app is a Public client."))
         }
         return DeviceCode(
             deviceCode: device, userCode: user, verificationURL: uri,
@@ -64,16 +88,17 @@ final class AuthStore: ObservableObject {
 
     /// Waits until the user approves the code on Twitch (or it fails).
     func finishLogin(_ code: DeviceCode) async throws {
-        let id = clientId.trimmingCharacters(in: .whitespaces)
+        let id = deviceClientId
         while Date() < code.expiresAt {
             try await Task.sleep(nanoseconds: UInt64(code.interval * 1_000_000_000))
             let json = try await post("https://id.twitch.tv/oauth2/token", [
                 "client_id": id,
-                "scopes": Self.scopes,
+                "scopes": deviceScopes,
                 "device_code": code.deviceCode,
                 "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
             ])
             if let token = json["access_token"] as? String {
+                tokenClientId = id
                 try await store(token: token, refresh: json["refresh_token"] as? String,
                                 expiresIn: (json["expires_in"] as? NSNumber)?.doubleValue)
                 return
@@ -87,9 +112,16 @@ final class AuthStore: ObservableObject {
         throw AuthError.expired
     }
 
+    /// Sign-in on twitch.tv: the website's "auth-token" cookie is an OAuth token.
+    func loginWithWebToken(_ token: String) async throws {
+        tokenClientId = Self.webClientId
+        Keychain.delete("auth.refreshToken")   // web tokens can't be refreshed
+        try await store(token: token, refresh: nil, expiresIn: nil)
+    }
+
     func logout() {
         if let token = Keychain.get("auth.accessToken") {
-            let id = clientId
+            let id = tokenClientId
             Task {   // best effort
                 _ = try? await post("https://id.twitch.tv/oauth2/revoke", ["client_id": id, "token": token])
             }
@@ -118,16 +150,18 @@ final class AuthStore: ObservableObject {
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        // Web tokens report expires_in 0 (no fixed expiry).
         let secs = (json["expires_in"] as? NSNumber)?.doubleValue ?? 0
-        expiresAt = Date().addingTimeInterval(secs)
+        expiresAt = Date().addingTimeInterval(secs > 0 ? secs : 3600)
+        if let c = json["client_id"] as? String, !c.isEmpty { tokenClientId = c }
         if let l = json["login"] as? String { setUser(login: l, id: json["user_id"] as? String) }
-        return secs > 60
+        return secs > 60 || secs == 0
     }
 
     private func refresh() async -> String? {
         guard let refresh = Keychain.get("auth.refreshToken") else { return nil }
         guard let json = try? await post("https://id.twitch.tv/oauth2/token", [
-            "client_id": clientId, "grant_type": "refresh_token", "refresh_token": refresh,
+            "client_id": tokenClientId, "grant_type": "refresh_token", "refresh_token": refresh,
         ]), let token = json["access_token"] as? String else { return nil }
         try? await store(token: token, refresh: json["refresh_token"] as? String,
                          expiresIn: (json["expires_in"] as? NSNumber)?.doubleValue)
@@ -150,9 +184,55 @@ final class AuthStore: ObservableObject {
 
     // MARK: Helix
 
-    /// Channels the logged-in user follows on Twitch.
+    /// Channels the logged-in user follows on Twitch: the official API for your own app's
+    /// token, Twitch's internal API (as the website does) for Twitch-app and web tokens.
     func followedChannels() async throws -> [(login: String, name: String)] {
-        guard let token = await validToken(), let userId else { throw AuthError.server("Not logged in.") }
+        guard let token = await validToken() else { throw AuthError.server("Not logged in.") }
+        let client = tokenClientId
+        if client == Self.twitchAppClientId || client == Self.webClientId {
+            if let list = try? await gqlFollows(token: token, clientId: client), !list.isEmpty { return list }
+        }
+        return try await helixFollows(token: token, clientId: client)
+    }
+
+    private func gqlFollows(token: String, clientId: String) async throws -> [(login: String, name: String)] {
+        let q = """
+        query($after: Cursor) {
+          currentUser { follows(first: 100, after: $after) {
+            edges { cursor node { login displayName } }
+            pageInfo { hasNextPage }
+          } }
+        }
+        """
+        var out: [(String, String)] = []
+        var cursor: String?
+        repeat {
+            var req = URLRequest(url: URL(string: "https://gql.twitch.tv/gql")!)
+            req.httpMethod = "POST"
+            req.setValue(clientId, forHTTPHeaderField: "Client-ID")
+            req.setValue("OAuth \(token)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            var vars: [String: Any] = [:]
+            if let cursor { vars["after"] = cursor }
+            req.httpBody = try JSONSerialization.data(withJSONObject: ["query": q, "variables": vars])
+            let (data, _) = try await URLSession.shared.data(for: req)
+            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let follows = ((root["data"] as? [String: Any])?["currentUser"] as? [String: Any])?["follows"] as? [String: Any]
+            else { throw AuthError.server("Couldn't load your follows from Twitch.") }
+            let edges = follows["edges"] as? [[String: Any]] ?? []
+            for e in edges {
+                if let n = e["node"] as? [String: Any], let l = n["login"] as? String {
+                    out.append((l, n["displayName"] as? String ?? l))
+                }
+            }
+            let more = (follows["pageInfo"] as? [String: Any])?["hasNextPage"] as? Bool ?? false
+            cursor = more ? edges.last?["cursor"] as? String : nil
+        } while cursor != nil && out.count < 2000
+        return out
+    }
+
+    private func helixFollows(token: String, clientId: String) async throws -> [(login: String, name: String)] {
+        guard let userId else { throw AuthError.server("Not logged in.") }
         var out: [(String, String)] = []
         var cursor: String?
         repeat {

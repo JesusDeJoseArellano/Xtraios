@@ -10,6 +10,8 @@ struct AccountView: View {
     @State private var loginTask: Task<Void, Never>?
     @State private var message: String?
     @State private var importing = false
+    @State private var showWebLogin = false
+    @State private var showAdvanced = !AuthStore.shared.clientId.isEmpty
 
     var body: some View {
         NavigationStack {
@@ -65,10 +67,6 @@ struct AccountView: View {
     @ViewBuilder
     private var loggedOut: some View {
         Section {
-            TextField("Client ID", text: $auth.clientId)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .font(.body.monospaced())
             if let code {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Enter this code on Twitch:")
@@ -87,17 +85,54 @@ struct AccountView: View {
                 .padding(.vertical, 4)
                 Button("Cancel", role: .cancel) { cancelLogin() }
             } else {
-                Button("Log in with Twitch") { startLogin() }
-                    .disabled(auth.clientId.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button { startLogin() } label: {
+                    Label("Log in with Twitch", systemImage: "qrcode")
+                }
+                Button { showWebLogin = true } label: {
+                    Label("Sign in on twitch.tv", systemImage: "globe")
+                }
             }
         } header: {
             Text("Log in")
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 if let message { Text(message).foregroundColor(.red) }
-                Text("Logging in lets you send chat messages and import your Twitch follows. It uses your own free Twitch developer app:")
-                Text("1. Go to dev.twitch.tv/console and register an application.\n2. Name: anything (e.g. \"My Xtra\"). OAuth Redirect URL: http://localhost. Category: Application Integration. Client Type: **Public**.\n3. Open the app, copy its Client ID, and paste it above.")
+                Text("**Log in with Twitch** shows a code to approve on twitch.tv (in Safari or the Twitch app). **Sign in on twitch.tv** opens Twitch's login page here. Either one lets you chat and import your follows.")
+            }
+        }
+
+        Section {
+            DisclosureGroup("Use my own Twitch app", isExpanded: $showAdvanced) {
+                TextField("Client ID (optional)", text: $auth.clientId)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.body.monospaced())
+                Text("If Twitch blocks the app ID Xtra uses, register your own: dev.twitch.tv/console → Register application, OAuth Redirect URL http://localhost, Client Type **Public**. Paste its Client ID here and use **Log in with Twitch**.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 Link("Open dev.twitch.tv", destination: URL(string: "https://dev.twitch.tv/console/apps/create")!)
+                    .font(.footnote)
+            }
+        }
+        .sheet(isPresented: $showWebLogin) {
+            NavigationStack {
+                WebLoginView { token in
+                    Task {
+                        do {
+                            try await auth.loginWithWebToken(token)
+                            message = nil
+                        } catch {
+                            message = error.localizedDescription
+                        }
+                        showWebLogin = false
+                    }
+                }
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle("Sign in to Twitch")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showWebLogin = false } }
+                }
             }
         }
     }
