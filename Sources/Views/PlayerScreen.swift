@@ -197,6 +197,7 @@ struct PlayerScreen: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(isLandscapePhone ? .hidden : .visible, for: .navigationBar)
+        .toolbar(isLandscapePhone ? .hidden : .visible, for: .tabBar)
         .statusBarHidden(isLandscapePhone)
         .task { await model.start() }
         .onDisappear { model.stopUnlessFullscreen() }
@@ -206,6 +207,7 @@ struct PlayerScreen: View {
         ZStack {
             Color.black
             AVPlayerContainer(player: model.player, onFullscreen: { [model] value in model.inFullscreen = value })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             if model.isLoading {
                 ProgressView().tint(.white)
             }
