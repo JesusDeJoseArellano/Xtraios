@@ -109,15 +109,30 @@ actor EmoteService {
         return ffzSets(obj)
     }
 
-    // 7TV
+    // 7TV (https://7tv.io/v3). Each emote lists its CDN host and available files.
+    private static func stvURL(_ e: [String: Any]) -> URL? {
+        guard let id = e["id"] as? String else { return nil }
+        if let data = e["data"] as? [String: Any],
+           let host = data["host"] as? [String: Any],
+           var base = host["url"] as? String {
+            if base.hasPrefix("//") { base = "https:" + base }
+            let files = (host["files"] as? [[String: Any]]) ?? []
+            let names = files.compactMap { $0["name"] as? String }
+            // Prefer a 2x WebP (animated emotes keep their animation), then any 2x, then 1x.
+            let pick = names.first { $0 == "2x.webp" }
+                ?? names.first { $0.hasPrefix("2x.") && !$0.contains("static") }
+                ?? names.first { $0 == "1x.webp" }
+                ?? names.first { !$0.contains("static") }
+                ?? "2x.webp"
+            if let u = URL(string: base + "/" + pick) { return u }
+        }
+        return URL(string: "https://cdn.7tv.app/emote/\(id)/2x.webp")
+    }
+
     private static func stvList(_ arr: [[String: Any]]) -> [String: URL] {
         var m: [String: URL] = [:]
         for e in arr {
-            if let id = e["id"] as? String,
-               let name = e["name"] as? String,
-               let u = URL(string: "https://cdn.7tv.app/emote/\(id)/2x.webp") {
-                m[name] = u
-            }
+            if let name = e["name"] as? String, let u = stvURL(e) { m[name] = u }
         }
         return m
     }
@@ -129,9 +144,20 @@ actor EmoteService {
     }
 
     private static func stvChannel(_ id: String) async -> [String: URL] {
-        guard let obj = await json("https://7tv.io/v3/users/twitch/\(id)") as? [String: Any],
-              let set = obj["emote_set"] as? [String: Any],
-              let arr = set["emotes"] as? [[String: Any]] else { return [:] }
-        return stvList(arr)
+        guard let obj = await json("https://7tv.io/v3/users/twitch/\(id)") as? [String: Any] else { return [:] }
+        if let set = obj["emote_set"] as? [String: Any],
+           let arr = set["emotes"] as? [[String: Any]], !arr.isEmpty {
+            return stvList(arr)
+        }
+        // Fallback: look the set up by id from the user's connections.
+        let connections = obj["connections"] as? [[String: Any]] ?? []
+        for c in connections {
+            if let setId = c["emote_set_id"] as? String, !setId.isEmpty,
+               let set = await json("https://7tv.io/v3/emote-sets/\(setId)") as? [String: Any],
+               let arr = set["emotes"] as? [[String: Any]], !arr.isEmpty {
+                return stvList(arr)
+            }
+        }
+        return [:]
     }
 }
