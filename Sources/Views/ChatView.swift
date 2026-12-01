@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 
 /// Wraps its children left-to-right and onto new lines, like inline text.
 struct FlowLayout: Layout {
@@ -44,30 +45,94 @@ struct FlowLayout: Layout {
     }
 }
 
+@MainActor
+final class EmoteStats: ObservableObject {
+    static let shared = EmoteStats()
+    @Published var ok = 0
+    @Published var failed = 0
+    @Published var lastError = ""
+}
+
+/// Downloads emote images and decodes them, including animated WebP/GIF.
 enum EmoteLoader {
     private static let cache = NSCache<NSURL, UIImage>()
 
-    /// PNG first (always decodes), then the original, then GIF.
+    /// Original format first (keeps animation), then static fallbacks.
     private static func candidates(for url: URL) -> [URL] {
         let s = url.absoluteString
         guard s.hasSuffix(".webp") else { return [url] }
         let base = String(s.dropLast(5))
-        return [base + ".png", s, base + ".gif"].compactMap { URL(string: $0) }
+        return [url] + [base + ".png", base + ".gif"].compactMap { URL(string: $0) }
     }
 
     static func load(_ url: URL) async -> UIImage? {
         if let hit = cache.object(forKey: url as NSURL) { return hit }
+        var lastProblem = ""
         for candidate in candidates(for: url) {
             var request = URLRequest(url: candidate)
-            request.timeoutInterval = 8
+            request.timeoutInterval = 10
             request.setValue("XtraiOS/0.1", forHTTPHeaderField: "User-Agent")
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
-                  (response as? HTTPURLResponse)?.statusCode == 200,
-                  let image = UIImage(data: data) else { continue }
-            cache.setObject(image, forKey: url as NSURL)
-            return image
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard code == 200 else { lastProblem = "HTTP \(code) \(candidate.lastPathComponent)"; continue }
+                guard let image = decode(data) else { lastProblem = "decode \(candidate.lastPathComponent)"; continue }
+                cache.setObject(image, forKey: url as NSURL)
+                await MainActor.run { EmoteStats.shared.ok += 1 }
+                return image
+            } catch {
+                if (error as? URLError)?.code == .cancelled { return nil }
+                lastProblem = (error as NSError).localizedDescription
+            }
+        }
+        let problem = lastProblem
+        await MainActor.run {
+            EmoteStats.shared.failed += 1
+            EmoteStats.shared.lastError = problem
         }
         return nil
+    }
+
+    private static func decode(_ data: Data) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return UIImage(data: data) }
+        let count = CGImageSourceGetCount(source)
+        if count <= 1 { return UIImage(data: data) }
+        var frames: [UIImage] = []
+        var total = 0.0
+        for i in 0..<min(count, 80) {
+            guard let cg = CGImageSourceCreateImageAtIndex(source, i, nil) else { continue }
+            frames.append(UIImage(cgImage: cg))
+            total += frameDelay(source, i)
+        }
+        if frames.count <= 1 { return frames.first ?? UIImage(data: data) }
+        return UIImage.animatedImage(with: frames, duration: max(total, 0.1))
+    }
+
+    private static func frameDelay(_ source: CGImageSource, _ index: Int) -> Double {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] else { return 0.1 }
+        for dictKey in [kCGImagePropertyWebPDictionary, kCGImagePropertyGIFDictionary] {
+            guard let dict = props[dictKey] as? [CFString: Any] else { continue }
+            let unclamped = dict[kCGImagePropertyWebPUnclampedDelayTime] ?? dict[kCGImagePropertyGIFUnclampedDelayTime]
+            let clamped = dict[kCGImagePropertyWebPDelayTime] ?? dict[kCGImagePropertyGIFDelayTime]
+            if let d = (unclamped as? Double) ?? (clamped as? Double), d > 0 { return max(d, 0.02) }
+        }
+        return 0.1
+    }
+}
+
+struct AnimatedImageView: UIViewRepresentable {
+    let image: UIImage
+
+    func makeUIView(context: Context) -> UIImageView {
+        let v = UIImageView()
+        v.contentMode = .scaleAspectFit
+        v.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return v
+    }
+
+    func updateUIView(_ view: UIImageView, context: Context) {
+        if view.image !== image { view.image = image }
     }
 }
 
@@ -81,9 +146,8 @@ struct EmoteImage: View {
         Group {
             if let image = image {
                 let ratio = image.size.height > 0 ? image.size.width / image.size.height : 1
-                Image(uiImage: image)
-                    .resizable()
-                    .frame(width: 22 * ratio, height: 22)
+                AnimatedImageView(image: image)
+                    .frame(width: 22 * min(max(ratio, 0.5), 4), height: 22)
             } else if failed {
                 Text(name).font(.footnote).foregroundColor(.orange)
             } else {
@@ -93,7 +157,7 @@ struct EmoteImage: View {
         .task(id: url) {
             if let loaded = await EmoteLoader.load(url) {
                 image = loaded
-            } else {
+            } else if !Task.isCancelled {
                 failed = true
             }
         }
@@ -125,10 +189,11 @@ struct ChatRow: View {
 
 struct ChatView: View {
     @ObservedObject var chat: ChatClient
+    @ObservedObject private var stats = EmoteStats.shared
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("build 3 · emotes loaded: \(chat.emoteCount) · KEKW: \(chat.hasKEKW ? "yes" : "no")")
+            Text("build 4 · emotes \(chat.emoteCount) · images ok \(stats.ok) failed \(stats.failed) \(stats.lastError)")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
