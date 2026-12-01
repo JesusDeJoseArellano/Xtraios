@@ -42,6 +42,18 @@ final class FollowStore: ObservableObject {
         save()
     }
 
+    /// Adds channels not followed yet (e.g. imported from Twitch). Returns how many were new.
+    @discardableResult
+    func add(_ list: [(login: String, name: String)]) -> Int {
+        var added = 0
+        for c in list where !isFollowing(c.login) {
+            channels.append(FollowedChannel(login: c.login.lowercased(), displayName: c.name, avatarURL: nil))
+            added += 1
+        }
+        if added > 0 { save() }
+        return added
+    }
+
     /// Fills in names and avatars once we've fetched fresh channel info.
     func updateProfiles(_ details: [ChannelDetail]) {
         var changed = false
@@ -97,6 +109,8 @@ struct FollowingView: View {
     @ObservedObject private var history = WatchHistory.shared
     @State private var details: [ChannelDetail] = []
     @State private var isLoading = false
+    @State private var showAccount = false
+    @ObservedObject private var auth = AuthStore.shared
 
     private var live: [ChannelDetail] {
         details
@@ -177,6 +191,14 @@ struct FollowingView: View {
                 }
             }
             .navigationTitle("Following")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { showAccount = true } label: {
+                        Image(systemName: auth.isLoggedIn ? "person.crop.circle.fill" : "person.crop.circle")
+                    }
+                }
+            }
+            .sheet(isPresented: $showAccount) { AccountView() }
             .task(id: store.channels.map { $0.login }) { await load() }
             .xtraDestinations()
         }

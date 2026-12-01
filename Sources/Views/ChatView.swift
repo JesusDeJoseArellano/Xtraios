@@ -196,6 +196,7 @@ struct ChatView: View {
     @AppStorage("chat.statusLine") private var statusLine = true
     /// Login of the user whose card is open.
     @State private var cardLogin: String?
+    @State private var draft = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -237,6 +238,23 @@ struct ChatView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .safeAreaInset(edge: .bottom) {
+                if !overlay && chat.canSend {
+                    HStack(spacing: 8) {
+                        TextField("Send a message", text: $draft)
+                            .textFieldStyle(.roundedBorder)
+                            .submitLabel(.send)
+                            .onSubmit(sendDraft)
+                        Button(action: sendDraft) {
+                            Image(systemName: "paperplane.fill")
+                        }
+                        .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.bar)
+                }
+            }
             .overlay(alignment: .bottom) {
                 if let login = cardLogin {
                     UserCard(chat: chat, login: login) {
@@ -246,6 +264,13 @@ struct ChatView: View {
                 }
             }
         }
+    }
+}
+
+extension ChatView {
+    private func sendDraft() {
+        chat.sendMessage(draft)
+        draft = ""
     }
 }
 

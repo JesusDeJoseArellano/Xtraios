@@ -56,6 +56,10 @@ final class ChatClient: ObservableObject {
     @Published private(set) var emoteSummary = ""
     /// How far chat is being held back to match the video, in seconds (nil = not syncing).
     @Published private(set) var syncDelay: Double?
+    /// Logged in and connected as yourself, so messages can be sent.
+    @Published private(set) var canSend = false
+    /// Login and token for an authenticated connection (nil = anonymous, read-only).
+    private var credentials: (login: String, token: String)?
 
     /// Returns the broadcast time of the frame on screen (AVPlayerItem.currentDate(), from the
     /// stream's #EXT-X-PROGRAM-DATE-TIME tags). When set, each message is shown only once the
@@ -112,6 +116,9 @@ final class ChatClient: ObservableObject {
             self.emoteCount = map.count
             self.emoteSummary = await EmoteService.shared.summary
             self.status = "Connecting to chat…"
+            if let token = await AuthStore.shared.validToken(), let me = AuthStore.shared.login {
+                self.credentials = (me.lowercased(), token)
+            }
             self.open()
 
             // Live chat is held back to match the video (~15–20 s behind live), so without
@@ -140,6 +147,8 @@ final class ChatClient: ObservableObject {
 
     func stop() {
         stopped = true
+        canSend = false
+        credentials = nil
         loadTask?.cancel()
         receiveTask?.cancel()
         flushTask?.cancel()
@@ -350,8 +359,13 @@ final class ChatClient: ObservableObject {
         task = t
         t.resume()
         send("CAP REQ :twitch.tv/tags twitch.tv/commands")
-        send("PASS SCHMOOPIIE")
-        send("NICK justinfan\(Int.random(in: 10_000...99_999))")
+        if let credentials {
+            send("PASS oauth:\(credentials.token)")
+            send("NICK \(credentials.login)")
+        } else {
+            send("PASS SCHMOOPIIE")
+            send("NICK justinfan\(Int.random(in: 10_000...99_999))")
+        }
         send("JOIN #\(channel)")
 
         receiveTask = Task { [weak self] in
@@ -374,6 +388,29 @@ final class ChatClient: ObservableObject {
     private func reconnect() async {
         try? await Task.sleep(nanoseconds: 2_000_000_000)
         if !stopped { open() }
+    }
+
+    private var myColor: Color = .accentColor
+
+    /// Sends a chat message as the logged-in user. Twitch doesn't echo it back, so it is
+    /// added to the list right away.
+    func sendMessage(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canSend, let me = credentials?.login, !trimmed.isEmpty else { return }
+        send("PRIVMSG #\(channel) :\(trimmed)")
+        var parts: [ChatPart] = []
+        appendWords(trimmed, to: &parts)
+        show([ChatMessage(author: AuthStore.shared.login ?? me, color: myColor, parts: parts,
+                          isAction: false, sentAt: Date(), login: me)])
+    }
+
+    private static func tag(_ key: String, in line: String) -> String? {
+        guard line.hasPrefix("@"), let end = line.firstIndex(of: " ") else { return nil }
+        for pair in line[line.index(after: line.startIndex)..<end].split(separator: ";") {
+            let kv = pair.split(separator: "=", maxSplits: 1)
+            if kv.count == 2, kv[0] == key { return String(kv[1]) }
+        }
+        return nil
     }
 
     private func send(_ text: String) {
@@ -419,6 +456,16 @@ final class ChatClient: ObservableObject {
             let line = String(raw)
             if line.hasPrefix("PING") {
                 send("PONG :tmi.twitch.tv")
+            } else if line.contains(":tmi.twitch.tv NOTICE "),
+                      line.contains("Login authentication failed") || line.contains("Improperly formatted auth") {
+                // Bad or expired token: carry on read-only.
+                credentials = nil
+                canSend = false
+                status = "Chat login failed; reading anonymously."
+            } else if line.contains(":tmi.twitch.tv GLOBALUSERSTATE") {
+                canSend = credentials != nil
+            } else if line.contains(":tmi.twitch.tv USERSTATE "), let c = Self.tag("color", in: line).flatMap(Color.init(hex:)) {
+                myColor = c
             } else if line.contains(" JOIN #") || line.contains(" ROOMSTATE ") {
                 status = "Connected. Waiting for messages…"
             } else if line.contains(" PRIVMSG #"), let m = message(fromPrivmsg: line) {
