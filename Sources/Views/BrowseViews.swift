@@ -5,6 +5,8 @@ struct RootView: View {
         TabView {
             LiveView()
                 .tabItem { Label("Live", systemImage: "dot.radiowaves.left.and.right") }
+            FollowingView()
+                .tabItem { Label("Following", systemImage: "heart") }
             GamesView()
                 .tabItem { Label("Games", systemImage: "gamecontroller") }
             SearchView()
