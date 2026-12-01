@@ -127,9 +127,22 @@ struct AccountView: View {
     }
 }
 
-/// Settings that aren't about a single stream. (Extended by other features.)
+/// Settings that aren't about a single stream.
 struct SettingsSections: View {
+    @ObservedObject private var alerts = LiveAlerts.shared
+
     var body: some View {
-        EmptyView()
+        Section {
+            Toggle("Go-live alerts", isOn: $alerts.enabled)
+        } header: {
+            Text("Notifications")
+        } footer: {
+            if alerts.permissionDenied {
+                Text("Notifications are off for Xtra. Turn them on in iOS Settings → Notifications → Xtra.")
+                    .foregroundColor(.red)
+            } else {
+                Text("Notifies you when a channel you follow goes live. iOS decides when Xtra can check in the background (usually every 15–60 minutes, more often the more you use the app), so alerts can be late. Background App Refresh must be on.")
+            }
+        }
     }
 }

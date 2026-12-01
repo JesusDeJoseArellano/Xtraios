@@ -277,6 +277,11 @@ final class PlayerModel: ObservableObject {
                     }
                 }
                 qualities = (try? await api.variants(master: url)) ?? []
+            case .offline:
+                guard let url = DownloadStore.shared.localURL(request.id) else {
+                    throw DownloadError.missing
+                }
+                play(url)
             case .clip:
                 let list = try await api.clipQualities(slug: request.id)
                 guard let first = list.first else { throw APIError.malformed }
@@ -313,7 +318,7 @@ final class PlayerModel: ObservableObject {
     }
 
     /// Live streams have live chat; VODs have chat replay. Clips have none.
-    var hasChat: Bool { request.kind != .clip }
+    var hasChat: Bool { request.kind == .live || request.kind == .vod }
 
     /// The selectable video qualities (audio-only has its own switch).
     var adFilterActive: Bool { proxy != nil }
@@ -459,6 +464,11 @@ final class PlayerModel: ObservableObject {
         try? session.setCategory(.playback, mode: .moviePlayback)
         try? session.setActive(true)
     }
+}
+
+enum DownloadError: LocalizedError {
+    case missing
+    var errorDescription: String? { "This download is missing or not finished." }
 }
 
 // MARK: - Screen

@@ -3,6 +3,19 @@ import UIKit
 
 /// Explicitly allows rotation, so it doesn't depend on what the generated Info.plist contains.
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        LiveAlerts.shared.registerAtLaunch()
+        _ = DownloadStore.shared   // reconnect to background downloads
+        return true
+    }
+
+    /// iOS relaunched the app to deliver finished background downloads.
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        DownloadStore.shared.backgroundCompletion = completionHandler
+    }
+
     func application(
         _ application: UIApplication,
         supportedInterfaceOrientationsFor window: UIWindow?

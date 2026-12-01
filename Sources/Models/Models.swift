@@ -80,7 +80,8 @@ struct ClipItem: Identifiable, Hashable {
     let gameName: String?
 
     var request: PlaybackRequest {
-        PlaybackRequest(kind: .clip, id: id, title: title, channelName: channelName)
+        PlaybackRequest(kind: .clip, id: id, title: title, channelName: channelName,
+                        thumbnailURL: thumbnailURL)
     }
 }
 
@@ -88,8 +89,9 @@ struct ChannelRef: Hashable {
     let login: String
 }
 
-struct PlaybackRequest: Hashable {
-    enum Kind: Hashable { case live, vod, clip }
+struct PlaybackRequest: Hashable, Identifiable {
+    /// offline: a finished download (id is the DownloadItem id).
+    enum Kind: Hashable { case live, vod, clip, offline }
     let kind: Kind
     let id: String          // login for live, video id for vod, slug for clip
     let title: String

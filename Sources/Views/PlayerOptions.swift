@@ -119,6 +119,10 @@ struct PlayerOptionsSheet: View {
                     }
                 }
 
+                if (model.request.kind == .vod || model.request.kind == .clip), !model.videoQualities.isEmpty {
+                    DownloadSection(model: model)
+                }
+
                 Section("External Playback Options") {
                     Toggle(isOn: Binding(
                         get: { model.backgroundAudio },
@@ -198,6 +202,51 @@ struct ChatSettingsView: View {
             }
         }
         .navigationTitle("Chat Settings")
+    }
+}
+
+// MARK: - Download
+
+struct DownloadSection: View {
+    @ObservedObject var model: PlayerModel
+    @ObservedObject private var downloads = DownloadStore.shared
+
+    private var itemId: String {
+        (model.request.kind == .clip ? "clip-" : "vod-") + model.request.id
+    }
+
+    var body: some View {
+        Section {
+            if let item = downloads.item(itemId) {
+                HStack {
+                    Text(item.state == .done ? "Downloaded" : item.state == .failed ? "Download failed" : "Downloading…")
+                    Spacer()
+                    Text(item.state == .downloading ? "\(Int(item.progress * 100))%" : item.quality)
+                        .foregroundStyle(.secondary)
+                }
+                Button("Remove download", role: .destructive) { downloads.delete(itemId) }
+            } else {
+                Menu {
+                    ForEach(model.videoQualities) { q in
+                        Button(q.name) {
+                            if model.request.kind == .clip {
+                                downloads.downloadClip(model.request, quality: q)
+                            } else {
+                                downloads.downloadVod(model.request, quality: q)
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Download for offline", systemImage: "arrow.down.circle")
+                }
+            }
+        } header: {
+            Text("Download")
+        } footer: {
+            if model.request.kind == .vod {
+                Text("Long VODs are large: about 1–3 GB per hour at 720p–1080p. Downloads continue in the background. Find them in the Downloads tab.")
+            }
+        }
     }
 }
 

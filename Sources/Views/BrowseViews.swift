@@ -1,7 +1,9 @@
 import SwiftUI
 
 struct RootView: View {
-    @State private var selection = 1   // 0 Live, 1 Following, 2 Games, 3 Search
+    @State private var selection = 1   // 0 Live, 1 Following, 2 Games, 3 Search, 4 Downloads
+    @ObservedObject private var alerts = LiveAlerts.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView(selection: $selection) {
@@ -17,6 +19,28 @@ struct RootView: View {
             SearchView()
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }
                 .tag(3)
+            DownloadsView()
+                .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
+                .tag(4)
+        }
+        // Tapped a go-live notification.
+        .fullScreenCover(item: $alerts.pendingOpen) { request in
+            NavigationStack {
+                PlayerScreen(request: request)
+                    .xtraDestinations()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { alerts.pendingOpen = nil }
+                        }
+                    }
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background {
+                // Note who is live now, so only later broadcasts trigger alerts.
+                Task { await LiveAlerts.shared.check(notify: false) }
+                LiveAlerts.shared.schedule()
+            }
         }
     }
 }
