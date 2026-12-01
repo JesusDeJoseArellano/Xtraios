@@ -548,34 +548,63 @@ struct PlayerScreen: View {
 
     private var isLandscapePhone: Bool { verticalSizeClass == .compact }
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    private let sideChatWidth: CGFloat = 340
+
+    private func sideChat(_ size: CGSize) -> Bool {
+        horizontalSizeClass == .regular && !isLandscapePhone && model.hasChat && !model.chatOnly
+            && size.width > size.height && size.width >= 900
+    }
+
     var body: some View {
         // One layout for both orientations, so the player view is never torn down on rotation
         // (rotating into fullscreen used to destroy it and break playback).
         GeometryReader { geo in
+            // iPad (and other wide, regular-width screens): chat beside the video.
+            let side = sideChat(geo.size)
+            let videoWidth = side ? geo.size.width - sideChatWidth : geo.size.width
+            HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 if model.chatOnly {
                     chatOnlyBar
                 } else {
                     playerArea
                         .frame(
-                            width: geo.size.width,
-                            height: isLandscapePhone ? geo.size.height : geo.size.width * 9 / 16
+                            width: videoWidth,
+                            height: isLandscapePhone ? geo.size.height : min(videoWidth * 9 / 16, geo.size.height - 80)
                         )
                         .background(Color.black)
                 }
                 if !isLandscapePhone || model.chatOnly {
                     infoBar
                     Divider()
-                    if model.request.kind == .live {
-                        EventBanner(hermes: model.hermes) { openRaid($0) }
-                    }
-                    if model.hasChat {
-                        ChatView(chat: model.chat)
-                            .environment(\.dynamicTypeSize, chatTextSize)
+                    if !side {
+                        if model.request.kind == .live {
+                            EventBanner(hermes: model.hermes) { openRaid($0) }
+                        }
+                        if model.hasChat {
+                            ChatView(chat: model.chat)
+                                .environment(\.dynamicTypeSize, chatTextSize)
+                        } else {
+                            Spacer()
+                        }
                     } else {
                         Spacer()
                     }
                 }
+            }
+            .frame(width: videoWidth)
+            if side {
+                Divider()
+                VStack(spacing: 0) {
+                    if model.request.kind == .live {
+                        EventBanner(hermes: model.hermes) { openRaid($0) }
+                    }
+                    ChatView(chat: model.chat)
+                        .environment(\.dynamicTypeSize, chatTextSize)
+                }
+                .frame(width: sideChatWidth)
+            }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .overlay(alignment: .topLeading) {

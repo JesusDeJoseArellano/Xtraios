@@ -38,8 +38,32 @@ struct XtraApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .modifier(UpdatePrompt())
+            ThemedRoot()
         }
+    }
+}
+
+/// Applies Appearance and Accent color from Settings.
+struct ThemedRoot: View {
+    @AppStorage("theme.appearance") private var appearance = 0   // 0 system, 1 light, 2 dark
+    @AppStorage("theme.accent") private var accent = "purple"
+
+    var body: some View {
+        RootView()
+            .modifier(UpdatePrompt())
+            .preferredColorScheme(appearance == 1 ? .light : appearance == 2 ? .dark : nil)
+            .tint(Theme.color(accent))
+    }
+}
+
+enum Theme {
+    static let accents: [(id: String, name: String, color: Color)] = [
+        ("purple", "Twitch purple", Color(red: 0.57, green: 0.27, blue: 1.0)),
+        ("blue", "Blue", .blue), ("teal", "Teal", .teal), ("green", "Green", .green),
+        ("orange", "Orange", .orange), ("pink", "Pink", .pink), ("red", "Red", .red),
+    ]
+
+    static func color(_ id: String) -> Color {
+        accents.first { $0.id == id }?.color ?? accents[0].color
     }
 }

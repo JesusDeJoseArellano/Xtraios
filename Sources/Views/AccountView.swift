@@ -167,8 +167,23 @@ struct SettingsSections: View {
     @ObservedObject private var alerts = LiveAlerts.shared
     @AppStorage("quality.wifi") private var wifiQuality = "auto"
     @AppStorage("quality.cellular") private var cellQuality = "auto"
+    @AppStorage("theme.appearance") private var appearance = 0
+    @AppStorage("theme.accent") private var accent = "purple"
 
     var body: some View {
+        Section("Appearance") {
+            Picker("Theme", selection: $appearance) {
+                Text("System").tag(0)
+                Text("Light").tag(1)
+                Text("Dark (black)").tag(2)
+            }
+            Picker("Accent color", selection: $accent) {
+                ForEach(Theme.accents, id: \.id) { a in
+                    Label { Text(a.name) } icon: { Image(systemName: "circle.fill").foregroundColor(a.color) }
+                        .tag(a.id)
+                }
+            }
+        }
         Section {
             Picker("On Wi-Fi", selection: $wifiQuality) {
                 ForEach(QualityPreference.options, id: \.value) { Text($0.label).tag($0.value) }
