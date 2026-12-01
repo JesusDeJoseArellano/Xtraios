@@ -33,8 +33,10 @@ final class PlayerModel: ObservableObject {
     @Published var selected: Quality?   // nil means Auto
     @Published var isLoading = true
     @Published var error: String?
+    @Published var blockingAds = false
 
     private var master: URL?
+    private var proxy: AdFilterProxy?
     private let api = TwitchAPI.shared
 
     init(request: PlaybackRequest) {
@@ -50,10 +52,23 @@ final class PlayerModel: ObservableObject {
             case .live:
                 let result = try await api.liveMasterURLAdFree(login: request.id)
                 let url = result.url
-                master = url
-                play(url)
+                let filter = AdFilterProxy(login: request.id)
+                filter.onBlockingChange = { [weak self] value in
+                    Task { @MainActor in self?.blockingAds = value }
+                }
+                if await filter.start() {
+                    proxy = filter
+                    master = filter.masterURL(for: url)
+                } else {
+                    master = url
+                }
+                play(master ?? url)
                 startChat()
-                qualities = (try? await api.variants(master: url)) ?? []
+                var list = (try? await api.variants(master: url)) ?? []
+                if let filter = proxy {
+                    list = list.map { Quality(id: $0.id, name: $0.name, url: filter.mediaURL(for: $0.url, name: $0.id)) }
+                }
+                qualities = list
             case .vod:
                 let url = try await api.vodMasterURL(id: request.id)
                 master = url
@@ -87,6 +102,8 @@ final class PlayerModel: ObservableObject {
         player.pause()
         player.replaceCurrentItem(with: nil)
         chat.stop()
+        proxy?.stop()
+        proxy = nil
     }
 
     private func play(_ url: URL) {
@@ -180,6 +197,11 @@ struct PlayerScreen: View {
                     NavigationLink(value: ChannelRef(login: model.request.id)) {
                         Text(model.request.channelName)
                             .font(.footnote)
+                    }
+                    if model.blockingAds {
+                        Text("Blocking ads")
+                            .font(.caption2)
+                            .foregroundStyle(.green)
                     }
                 } else {
                     Text(model.request.channelName)
