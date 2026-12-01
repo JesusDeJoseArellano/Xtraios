@@ -6,6 +6,10 @@ actor EmoteService {
 
     private var globalCache: [String: URL]?
     private var channelCache: [String: [String: URL]] = [:]
+    private var globalSummary = ""
+    private var channelSummary = ""
+    /// For on-screen diagnostics: how many emotes each provider returned.
+    var summary: String { "global \(globalSummary) · channel \(channelSummary)" }
 
     func emotes(channelId: String?) async -> [String: URL] {
         var result = await globals()
@@ -28,6 +32,7 @@ actor EmoteService {
         async let s = Self.stvGlobal()
         var merged: [String: URL] = [:]
         let all = await [b, f, s]
+        globalSummary = "B\(all[0].count) F\(all[1].count) 7\(all[2].count)"
         for d in all { merged.merge(d) { _, new in new } }
         // Don't cache an empty result, so a failed load is retried next time.
         if !merged.isEmpty { globalCache = merged }
@@ -40,6 +45,7 @@ actor EmoteService {
         async let s = Self.stvChannel(id)
         var merged: [String: URL] = [:]
         let all = await [b, f, s]
+        channelSummary = "B\(all[0].count) F\(all[1].count) 7\(all[2].count)"
         for d in all { merged.merge(d) { _, new in new } }
         return merged
     }
@@ -49,7 +55,7 @@ actor EmoteService {
     private static func json(_ urlString: String) async -> Any? {
         guard let url = URL(string: urlString) else { return nil }
         var req = URLRequest(url: url)
-        req.timeoutInterval = 6
+        req.timeoutInterval = 25
         req.setValue("XtraiOS/0.1", forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
