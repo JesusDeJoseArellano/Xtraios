@@ -5,6 +5,9 @@ on:
   push:
     branches: [main, master]
 
+permissions:
+  contents: write   # to publish the IPA as a GitHub Release
+
 jobs:
   build:
     runs-on: macos-15
@@ -34,6 +37,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             build 2>&1 | tee build.log | tail -n 60
 
       - name: Package IPA
@@ -47,6 +51,24 @@ jobs:
         with:
           name: XtraiOS-ipa
           path: XtraiOS.ipa
+
+      # A public release, so the app's update prompt can link to the IPA without a GitHub login.
+      # The tag's number matches the app's CFBundleVersion.
+      - name: Publish release
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git log -1 --pretty=%s > notes.txt
+          gh release create "build-${{ github.run_number }}" XtraiOS.ipa \
+            --title "Build ${{ github.run_number }}" \
+            --notes-file notes.txt \
+            --target "${{ github.sha }}" \
+            --latest
+          # Keep only the 10 newest builds.
+          gh release list --limit 100 --json tagName -q '.[].tagName' | grep '^build-' \
+            | sort -t- -k2 -n -r | tail -n +11 \
+            | xargs -r -I{} gh release delete {} --yes --cleanup-tag
 
       - name: Upload build log
         if: always()

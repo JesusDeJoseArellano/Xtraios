@@ -19,6 +19,9 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Xtra
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        # Set to the GitHub Actions run number by the build workflow; the update check compares it.
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIBackgroundModes:
