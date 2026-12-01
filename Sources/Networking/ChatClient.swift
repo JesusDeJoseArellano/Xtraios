@@ -32,6 +32,43 @@ struct ChatMessage: Identifiable {
     var badges: [URL] = []
     /// Mentions you (your login or a name set in Chat Settings).
     var mentionsMe = false
+    /// The message this one replies to.
+    var replyName: String? = nil
+    var replyBody: String? = nil
+    /// Plain text, for word filters and copying.
+    var text: String = ""
+}
+
+/// Blocked users and words (Chat Settings → Filters).
+enum ChatFilters {
+    static var blockedUsers: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "chat.blockedUsers") ?? [] }
+        set { UserDefaults.standard.set(Array(Set(newValue.map { $0.lowercased() })).sorted(), forKey: "chat.blockedUsers") }
+    }
+
+    static var blockedWords: [String] {
+        (UserDefaults.standard.string(forKey: "chat.blockedWords") ?? "")
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            .filter { !$0.isEmpty }
+    }
+
+    static func hides(_ m: ChatMessage) -> Bool {
+        if blockedUsers.contains(m.login) { return true }
+        let text = m.text.lowercased()
+        return blockedWords.contains { text.contains($0) }
+    }
+}
+
+/// Emotes you used recently (for the emote picker).
+enum RecentEmotes {
+    private static let key = "chat.recentEmotes"
+    static var names: [String] { UserDefaults.standard.stringArray(forKey: key) ?? [] }
+    static func use(_ name: String) {
+        var list = names.filter { $0 != name }
+        list.insert(name, at: 0)
+        UserDefaults.standard.set(Array(list.prefix(40)), forKey: key)
+    }
 }
 
 extension Color {
@@ -78,6 +115,8 @@ final class ChatClient: ObservableObject {
     private var historyIds: Set<String> = []
     private var thirdParty: [String: EmoteInfo] = [:]
     private var badgeMap: [String: URL] = [:]
+    /// Twitch emotes that appeared in this chat (name → image), for the emote picker.
+    private var seenTwitchEmotes: [String: URL] = [:]
     /// Everything shown in this session (longer than `messages`), for user cards.
     private var log: [ChatMessage] = []
     private let maxLog = 2000
@@ -129,7 +168,7 @@ final class ChatClient: ObservableObject {
             for line in lines {
                 if let m = self.message(fromPrivmsg: line) {
                     if let id = m.twitchId { self.historyIds.insert(id) }
-                    old.append(m)
+                    if !ChatFilters.hides(m) { old.append(m) }
                 }
             }
             // Anything live that already arrived and is also in the history: keep one copy.
@@ -244,7 +283,7 @@ final class ChatClient: ObservableObject {
                 videoId: videoId, offset: offset, cursor: offset == nil ? replayCursor : nil)
             guard !stopped else { return }
             for node in page.comments {
-                guard let item = replayMessage(from: node) else { continue }
+                guard let item = replayMessage(from: node), !ChatFilters.hides(item.message) else { continue }
                 if let id = item.message.twitchId {
                     guard replayIds.insert(id).inserted else { continue }
                 }
@@ -299,6 +338,7 @@ final class ChatClient: ObservableObject {
                let id = emote["emoteID"] as? String,
                let url = URL(string: "https://static-cdn.jtvnw.net/emoticons/v2/\(id)/default/dark/2.0") {
                 parts.append(.emote(ChatEmote(name: fragmentText, url: url, aspect: 1)))
+                seenTwitchEmotes[fragmentText] = url
             } else {
                 appendWords(fragmentText, to: &parts)
             }
@@ -309,7 +349,7 @@ final class ChatClient: ObservableObject {
                                     sentAt: sentAt, twitchId: node["id"] as? String,
                                     login: (commenter?["login"] as? String ?? author).lowercased(),
                                     badges: badgeURLs(badgeKeys),
-                                    mentionsMe: Self.isMention(text)))
+                                    mentionsMe: Self.isMention(text), text: text))
     }
 
     // MARK: - Shared
@@ -394,14 +434,41 @@ final class ChatClient: ObservableObject {
 
     /// Sends a chat message as the logged-in user. Twitch doesn't echo it back, so it is
     /// added to the list right away.
-    func sendMessage(_ text: String) {
+    func sendMessage(_ text: String, replyTo parent: ChatMessage? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend, let me = credentials?.login, !trimmed.isEmpty else { return }
-        send("PRIVMSG #\(channel) :\(trimmed)")
+        let replyTag = parent?.twitchId.map { "@reply-parent-msg-id=\($0) " } ?? ""
+        send("\(replyTag)PRIVMSG #\(channel) :\(trimmed)")
         var parts: [ChatPart] = []
         appendWords(trimmed, to: &parts)
+        for word in trimmed.split(separator: " ") where thirdParty[String(word)] != nil || seenTwitchEmotes[String(word)] != nil {
+            RecentEmotes.use(String(word))
+        }
         show([ChatMessage(author: AuthStore.shared.login ?? me, color: myColor, parts: parts,
-                          isAction: false, sentAt: Date(), login: me)])
+                          isAction: false, sentAt: Date(), login: me,
+                          replyName: parent?.author, replyBody: parent?.text, text: trimmed)])
+    }
+
+    /// Emotes for the picker: recently used first, then Twitch emotes seen in this chat,
+    /// then 7TV / BTTV / FFZ.
+    func pickerEmotes() -> (recent: [ChatEmote], twitch: [ChatEmote], thirdParty: [ChatEmote]) {
+        func emote(_ name: String) -> ChatEmote? {
+            if let url = seenTwitchEmotes[name] { return ChatEmote(name: name, url: url, aspect: 1) }
+            if let info = thirdParty[name], !info.hidden { return ChatEmote(name: name, url: info.url, aspect: info.aspect) }
+            return nil
+        }
+        let recent = RecentEmotes.names.compactMap(emote)
+        let twitch = seenTwitchEmotes.keys.sorted { $0.lowercased() < $1.lowercased() }.compactMap(emote)
+        let other = thirdParty.filter { !$0.value.hidden && !$0.value.zeroWidth }
+            .keys.sorted { $0.lowercased() < $1.lowercased() }.compactMap(emote)
+        return (recent, twitch, other)
+    }
+
+    /// IRC tag values escape spaces and semicolons.
+    private static func unescapeTag(_ v: String) -> String {
+        v.replacingOccurrences(of: "\\s", with: " ")
+            .replacingOccurrences(of: "\\:", with: ";")
+            .replacingOccurrences(of: "\\\\", with: "\\")
     }
 
     private static func tag(_ key: String, in line: String) -> String? {
@@ -470,6 +537,7 @@ final class ChatClient: ObservableObject {
                 status = "Connected. Waiting for messages…"
             } else if line.contains(" PRIVMSG #"), let m = message(fromPrivmsg: line) {
                 if let id = m.twitchId, historyIds.contains(id) { continue }
+                if ChatFilters.hides(m) { continue }
                 buffer.append(m)
             }
         }
@@ -525,7 +593,10 @@ final class ChatClient: ObservableObject {
             twitchId: tags["id"],
             login: nick.lowercased(),
             badges: badgeURLs((tags["badges"] ?? "").split(separator: ",").map(String.init)),
-            mentionsMe: Self.isMention(text)
+            mentionsMe: Self.isMention(text),
+            replyName: tags["reply-parent-display-name"].map(Self.unescapeTag),
+            replyBody: tags["reply-parent-msg-body"].map(Self.unescapeTag),
+            text: text
         )
     }
 
@@ -564,6 +635,7 @@ final class ChatClient: ObservableObject {
             if let url = URL(string: "https://static-cdn.jtvnw.net/emoticons/v2/\(r.id)/default/dark/2.0") {
                 // Twitch emotes are square.
                 parts.append(.emote(ChatEmote(name: name, url: url, aspect: 1)))
+                seenTwitchEmotes[name] = url
             }
             pos = r.end + 1
         }

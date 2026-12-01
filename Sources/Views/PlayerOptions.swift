@@ -171,6 +171,8 @@ struct ChatSettingsView: View {
     @AppStorage("chat.animatedEmotes") private var animatedEmotes = true
     @AppStorage("chat.statusLine") private var statusLine = true
     @AppStorage("chat.mentionNames") private var mentionNames = ""
+    @AppStorage("chat.blockedWords") private var blockedWords = ""
+    @State private var blockedUsers = ChatFilters.blockedUsers
 
     var body: some View {
         List {
@@ -182,6 +184,22 @@ struct ChatSettingsView: View {
                 Text("Highlight Mentions")
             } footer: {
                 Text("Messages containing any of these words are highlighted. Separate with commas. Your Twitch name is included automatically when you're logged in.")
+            }
+            Section {
+                TextField("Words or phrases to hide", text: $blockedWords)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                ForEach(blockedUsers, id: \.self) { login in
+                    Label(login, systemImage: "person.crop.circle.badge.xmark")
+                }
+                .onDelete { offsets in
+                    blockedUsers.remove(atOffsets: offsets)
+                    ChatFilters.blockedUsers = blockedUsers
+                }
+            } header: {
+                Text("Filters")
+            } footer: {
+                Text("Messages containing these words (comma-separated) are hidden. To hide a user, long-press one of their messages. Swipe a user here to show them again.")
             }
             Section("Text Size") {
                 Picker("Text Size", selection: $chatText) {

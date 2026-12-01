@@ -157,6 +157,25 @@ struct ChatRow: View {
     }()
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            if let name = message.replyName {
+                Label {
+                    Text("@\(name): \(message.replyBody ?? "")").lineLimit(1)
+                } icon: {
+                    Image(systemName: "arrowshape.turn.up.left.fill")
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+            row
+        }
+        .padding(.vertical, message.mentionsMe ? 3 : 0)
+        .padding(.horizontal, message.mentionsMe ? 4 : 0)
+        .background(message.mentionsMe ? Color.red.opacity(0.22) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+
+    private var row: some View {
         FlowLayout(spacing: 4) {
             if timestamps {
                 Text(Self.timeFormat.string(from: message.sentAt ?? message.receivedAt))
@@ -182,10 +201,6 @@ struct ChatRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, message.mentionsMe ? 3 : 0)
-        .padding(.horizontal, message.mentionsMe ? 4 : 0)
-        .background(message.mentionsMe ? Color.red.opacity(0.22) : Color.clear)
-        .clipShape(RoundedRectangle(cornerRadius: 4))
     }
 }
 
@@ -197,6 +212,8 @@ struct ChatView: View {
     /// Login of the user whose card is open.
     @State private var cardLogin: String?
     @State private var draft = ""
+    @State private var replyingTo: ChatMessage?
+    @State private var showEmotes = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -220,6 +237,25 @@ struct ChatView: View {
                                     guard !overlay, !message.login.isEmpty else { return }
                                     withAnimation(.easeOut(duration: 0.2)) { cardLogin = message.login }
                                 }
+                                .contextMenu {
+                                    if !overlay {
+                                        if chat.canSend, message.twitchId != nil {
+                                            Button { replyingTo = message } label: {
+                                                Label("Reply", systemImage: "arrowshape.turn.up.left")
+                                            }
+                                        }
+                                        Button { UIPasteboard.general.string = message.text } label: {
+                                            Label("Copy message", systemImage: "doc.on.doc")
+                                        }
+                                        if !message.login.isEmpty {
+                                            Button(role: .destructive) {
+                                                ChatFilters.blockedUsers.append(message.login)
+                                            } label: {
+                                                Label("Hide messages from \(message.author)", systemImage: "hand.raised")
+                                            }
+                                        }
+                                    }
+                                }
                         }
                     }
                     .padding(.horizontal, 10)
@@ -240,7 +276,19 @@ struct ChatView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 if !overlay && chat.canSend {
+                    VStack(spacing: 4) {
+                    if let parent = replyingTo {
+                        HStack {
+                            Text("Replying to @\(parent.author)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button { replyingTo = nil } label: { Image(systemName: "xmark.circle.fill") }
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     HStack(spacing: 8) {
+                        Button { showEmotes = true } label: { Image(systemName: "face.smiling") }
                         TextField("Send a message", text: $draft)
                             .textFieldStyle(.roundedBorder)
                             .submitLabel(.send)
@@ -249,6 +297,7 @@ struct ChatView: View {
                             Image(systemName: "paperplane.fill")
                         }
                         .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
@@ -264,13 +313,64 @@ struct ChatView: View {
                 }
             }
         }
+        .sheet(isPresented: $showEmotes) {
+            EmotePicker(chat: chat) { name in
+                draft += (draft.isEmpty || draft.hasSuffix(" ") ? "" : " ") + name + " "
+                RecentEmotes.use(name)
+            }
+        }
+    }
+}
+
+/// Grid of emotes to insert into a chat message.
+struct EmotePicker: View {
+    @ObservedObject var chat: ChatClient
+    let onPick: (String) -> Void
+    @State private var search = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let all = chat.pickerEmotes()
+        NavigationStack {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    section("Recent", all.recent)
+                    section("Twitch (seen in this chat)", all.twitch)
+                    section("7TV · BTTV · FFZ", all.thirdParty)
+                }
+                .padding(12)
+            }
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always))
+            .navigationTitle("Emotes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    @ViewBuilder
+    private func section(_ title: String, _ emotes: [ChatEmote]) -> some View {
+        let shown = search.isEmpty ? emotes : emotes.filter { $0.name.localizedCaseInsensitiveContains(search) }
+        if !shown.isEmpty {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 8)], spacing: 8) {
+                ForEach(shown, id: \.name) { emote in
+                    Button { onPick(emote.name) } label: {
+                        EmoteImage(emote: emote, height: 32)
+                            .frame(width: 44, height: 40)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 }
 
 extension ChatView {
     private func sendDraft() {
-        chat.sendMessage(draft)
+        chat.sendMessage(draft, replyTo: replyingTo)
         draft = ""
+        replyingTo = nil
     }
 }
 
