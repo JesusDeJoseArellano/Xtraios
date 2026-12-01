@@ -44,36 +44,57 @@ struct FlowLayout: Layout {
     }
 }
 
-struct EmoteImage: View {
-    let url: URL
-    let name: String
-    @State private var attempt = 0
+enum EmoteLoader {
+    private static let cache = NSCache<NSURL, UIImage>()
 
-    /// The same emote in other image formats, tried in order if one fails to load.
-    private var candidates: [URL] {
+    /// PNG first (always decodes), then the original, then GIF.
+    private static func candidates(for url: URL) -> [URL] {
         let s = url.absoluteString
         guard s.hasSuffix(".webp") else { return [url] }
         let base = String(s.dropLast(5))
-        return [url] + [base + ".png", base + ".gif", base].compactMap { URL(string: $0) }
+        return [base + ".png", s, base + ".gif"].compactMap { URL(string: $0) }
     }
 
+    static func load(_ url: URL) async -> UIImage? {
+        if let hit = cache.object(forKey: url as NSURL) { return hit }
+        for candidate in candidates(for: url) {
+            var request = URLRequest(url: candidate)
+            request.timeoutInterval = 8
+            request.setValue("XtraiOS/0.1", forHTTPHeaderField: "User-Agent")
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let image = UIImage(data: data) else { continue }
+            cache.setObject(image, forKey: url as NSURL)
+            return image
+        }
+        return nil
+    }
+}
+
+struct EmoteImage: View {
+    let url: URL
+    let name: String
+    @State private var image: UIImage?
+    @State private var failed = false
+
     var body: some View {
-        let options = candidates
-        let index = min(attempt, options.count - 1)
-        AsyncImage(url: options[index]) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFit().frame(height: 22)
-            } else if phase.error != nil {
-                if index < options.count - 1 {
-                    Color.clear
-                        .frame(width: 22, height: 22)
-                        .onAppear { attempt += 1 }
-                } else {
-                    // Every format failed: show the emote's name (orange = image failed).
-                    Text(name).font(.footnote).foregroundColor(.orange)
-                }
+        Group {
+            if let image = image {
+                let ratio = image.size.height > 0 ? image.size.width / image.size.height : 1
+                Image(uiImage: image)
+                    .resizable()
+                    .frame(width: 22 * ratio, height: 22)
+            } else if failed {
+                Text(name).font(.footnote).foregroundColor(.orange)
             } else {
                 Color.clear.frame(width: 22, height: 22)
+            }
+        }
+        .task(id: url) {
+            if let loaded = await EmoteLoader.load(url) {
+                image = loaded
+            } else {
+                failed = true
             }
         }
     }
