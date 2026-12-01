@@ -48,7 +48,8 @@ final class PlayerModel: ObservableObject {
         do {
             switch request.kind {
             case .live:
-                let url = try await api.liveMasterURL(login: request.id)
+                let result = try await api.liveMasterURLAdFree(login: request.id)
+                let url = result.url
                 master = url
                 play(url)
                 startChat()
