@@ -147,6 +147,7 @@ struct ChatRow: View {
     let message: ChatMessage
     /// Emotes follow the user's text size setting.
     @ScaledMetric(relativeTo: .footnote) private var emoteHeight: CGFloat = 24
+    @ScaledMetric(relativeTo: .footnote) private var badgeSize: CGFloat = 16
     @AppStorage("chat.timestamps") private var timestamps = false
 
     private static let timeFormat: DateFormatter = {
@@ -161,6 +162,10 @@ struct ChatRow: View {
                 Text(Self.timeFormat.string(from: message.sentAt ?? message.receivedAt))
                     .font(.footnote.monospacedDigit())
                     .foregroundStyle(.secondary)
+            }
+            ForEach(Array(message.badges.enumerated()), id: \.offset) { _, url in
+                RemoteImage(url: url, contentMode: .fit)
+                    .frame(width: badgeSize, height: badgeSize)
             }
             Text(message.author + ":")
                 .font(.footnote.bold())
@@ -177,6 +182,10 @@ struct ChatRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, message.mentionsMe ? 3 : 0)
+        .padding(.horizontal, message.mentionsMe ? 4 : 0)
+        .background(message.mentionsMe ? Color.red.opacity(0.22) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 4))
     }
 }
 
@@ -185,6 +194,8 @@ struct ChatView: View {
     var overlay = false   // true: transparent, for drawing on top of the video
     @ObservedObject private var stats = EmoteStats.shared
     @AppStorage("chat.statusLine") private var statusLine = true
+    /// Login of the user whose card is open.
+    @State private var cardLogin: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -201,7 +212,13 @@ struct ChatView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
                         ForEach(chat.messages) { message in
-                            ChatRow(message: message).id(message.id)
+                            ChatRow(message: message)
+                                .id(message.id)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    guard !overlay, !message.login.isEmpty else { return }
+                                    withAnimation(.easeOut(duration: 0.2)) { cardLogin = message.login }
+                                }
                         }
                     }
                     .padding(.horizontal, 10)
@@ -220,6 +237,68 @@ struct ChatView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .overlay(alignment: .bottom) {
+                if let login = cardLogin {
+                    UserCard(chat: chat, login: login) {
+                        withAnimation(.easeOut(duration: 0.2)) { cardLogin = nil }
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
         }
+    }
+}
+
+/// A chat user's profile and what they said in this chat. Drawn inside the chat (not a sheet)
+/// so "View channel" can push onto the player's navigation stack.
+struct UserCard: View {
+    @ObservedObject var chat: ChatClient
+    let login: String
+    let close: () -> Void
+    @State private var detail: ChannelDetail?
+
+    var body: some View {
+        let said = chat.messages(from: login)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Avatar(url: detail?.avatarURL, size: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(detail?.displayName ?? said.last?.author ?? login).font(.headline)
+                    if detail?.stream != nil {
+                        Text("Live now").font(.caption).foregroundColor(.red)
+                    }
+                }
+                Spacer()
+                Button(action: close) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            HStack {
+                NavigationLink(value: ChannelRef(login: login)) {
+                    Label("View channel", systemImage: "person.crop.square")
+                        .font(.footnote.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                FollowButton(login: login, displayName: detail?.displayName ?? login, avatarURL: detail?.avatarURL)
+            }
+            Divider()
+            Text(said.isEmpty ? "No messages yet" : "\(said.count) message\(said.count == 1 ? "" : "s") here")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    ForEach(said.suffix(100)) { ChatRow(message: $0) }
+                }
+            }
+            .frame(maxHeight: 200)
+        }
+        .padding(14)
+        .background(.regularMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .shadow(radius: 8)
+        .padding(8)
+        .task(id: login) { detail = try? await TwitchAPI.shared.channel(login: login) }
     }
 }

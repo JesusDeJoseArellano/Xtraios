@@ -169,6 +169,12 @@ final class PlayerModel: ObservableObject {
         }
     }
 
+    /// Seeks without waiting (synchronous, so it's safe before the item is ready).
+    private func jump(to seconds: Double) {
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
+        currentTime = seconds
+    }
+
     func skip(by seconds: Double) {
         seek(to: currentTime + seconds)
     }
@@ -259,8 +265,7 @@ final class PlayerModel: ObservableObject {
                 master = url
                 play(url)
                 if let resume = WatchHistory.shared.resumePosition(for: request.id) {
-                    player.seek(to: CMTime(seconds: resume, preferredTimescale: 600))
-                    currentTime = resume
+                    jump(to: resume)
                 }
                 startReplayChat()
                 let id = request.id

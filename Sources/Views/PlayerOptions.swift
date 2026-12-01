@@ -166,9 +166,19 @@ struct ChatSettingsView: View {
     @AppStorage("chat.timestamps") private var timestamps = false
     @AppStorage("chat.animatedEmotes") private var animatedEmotes = true
     @AppStorage("chat.statusLine") private var statusLine = true
+    @AppStorage("chat.mentionNames") private var mentionNames = ""
 
     var body: some View {
         List {
+            Section {
+                TextField("Your name, nicknames…", text: $mentionNames)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            } header: {
+                Text("Highlight Mentions")
+            } footer: {
+                Text("Messages containing any of these words are highlighted. Separate with commas. Your Twitch name is included automatically when you're logged in.")
+            }
             Section("Text Size") {
                 Picker("Text Size", selection: $chatText) {
                     Text("Small").tag(0)

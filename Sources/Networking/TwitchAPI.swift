@@ -343,11 +343,12 @@ final class TwitchAPI {
         let hasNextPage: Bool
     }
 
-    /// The channel id of a VOD's owner (for loading the channel's 7TV/BTTV/FFZ emotes).
-    func videoOwnerId(id: String) async -> String? {
-        let q = "query($id: ID!) { video(id: $id) { owner { id } } }"
-        guard let d = try? await gql(q, variables: ["id": id]) else { return nil }
-        return ((d["video"] as? [String: Any])?["owner"] as? [String: Any])?["id"] as? String
+    /// A VOD owner's channel id and login (for loading the channel's emotes and badges).
+    func videoOwner(id: String) async -> (id: String?, login: String?) {
+        let q = "query($id: ID!) { video(id: $id) { owner { id login } } }"
+        guard let d = try? await gql(q, variables: ["id": id]) else { return (nil, nil) }
+        let owner = (d["video"] as? [String: Any])?["owner"] as? [String: Any]
+        return (owner?["id"] as? String, owner?["login"] as? String)
     }
 
     /// One page of a VOD's chat, starting at `offset` seconds into the video, or continuing
@@ -371,7 +372,7 @@ final class TwitchAPI {
                   edges { cursor node {
                     id contentOffsetSeconds createdAt
                     commenter { login displayName }
-                    message { userColor fragments { text emote { emoteID } } }
+                    message { userColor userBadges { setID version } fragments { text emote { emoteID } } }
                   } }
                   pageInfo { hasNextPage }
                 }

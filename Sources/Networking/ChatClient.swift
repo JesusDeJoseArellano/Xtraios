@@ -27,6 +27,11 @@ struct ChatMessage: Identifiable {
     var receivedAt = Date()
     /// Twitch's message id (IRC "id" tag).
     var twitchId: String? = nil
+    /// The sender's login (lowercase), for their user card.
+    var login: String = ""
+    var badges: [URL] = []
+    /// Mentions you (your login or a name set in Chat Settings).
+    var mentionsMe = false
 }
 
 extension Color {
@@ -68,6 +73,10 @@ final class ChatClient: ObservableObject {
     /// Message ids already shown from history, so the live copy isn't shown twice.
     private var historyIds: Set<String> = []
     private var thirdParty: [String: EmoteInfo] = [:]
+    private var badgeMap: [String: URL] = [:]
+    /// Everything shown in this session (longer than `messages`), for user cards.
+    private var log: [ChatMessage] = []
+    private let maxLog = 2000
     var hasKEKW: Bool { thirdParty["KEKW"] != nil }
     private var channel = ""
     private var stopped = true
@@ -94,9 +103,12 @@ final class ChatClient: ObservableObject {
         let login = channel
         loadTask = Task { [weak self] in
             async let history = Self.recentMessages(login)
+            async let badges = BadgeService.shared.badges(channelLogin: login)
             let map = await EmoteService.shared.emotes(channelId: userId)
+            let badgeMap = await badges
             guard let self = self, !Task.isCancelled, !self.stopped else { return }
             self.thirdParty = map
+            self.badgeMap = badgeMap
             self.emoteCount = map.count
             self.emoteSummary = await EmoteService.shared.summary
             self.status = "Connecting to chat…"
@@ -176,10 +188,13 @@ final class ChatClient: ObservableObject {
         status = "Loading emotes…"
 
         loadTask = Task { [weak self] in
-            let ownerId = await TwitchAPI.shared.videoOwnerId(id: videoId)
-            let map = await EmoteService.shared.emotes(channelId: ownerId)
+            let owner = await TwitchAPI.shared.videoOwner(id: videoId)
+            async let badges = BadgeService.shared.badges(channelLogin: owner.login)
+            let map = await EmoteService.shared.emotes(channelId: owner.id)
+            let badgeMap = await badges
             guard let self = self, !Task.isCancelled, !self.stopped else { return }
             self.thirdParty = map
+            self.badgeMap = badgeMap
             self.emoteCount = map.count
             self.emoteSummary = await EmoteService.shared.summary
             self.status = "Loading chat replay…"
@@ -241,7 +256,7 @@ final class ChatClient: ObservableObject {
     private func releaseReplay(upTo seconds: Double) {
         let ready = replayPending.prefix { $0.offset <= seconds }.count
         guard ready > 0 else { return }
-        messages.append(contentsOf: replayPending.prefix(ready).map(\.message))
+        show(replayPending.prefix(ready).map(\.message))
         replayPending.removeFirst(ready)
         if messages.count > maxMessages {
             messages.removeFirst(messages.count - maxMessages)
@@ -262,21 +277,69 @@ final class ChatClient: ObservableObject {
             color = Self.fallbackColors[abs(author.hashValue) % Self.fallbackColors.count]
         }
 
+        let badgeKeys = (msg["userBadges"] as? [[String: Any]] ?? []).compactMap { b -> String? in
+            guard let set = b["setID"] as? String, let v = b["version"] as? String else { return nil }
+            return "\(set)/\(v)"
+        }
+        var text = ""
         var parts: [ChatPart] = []
         for fragment in msg["fragments"] as? [[String: Any]] ?? [] {
-            let text = fragment["text"] as? String ?? ""
+            let fragmentText = fragment["text"] as? String ?? ""
+            text += fragmentText
             if let emote = fragment["emote"] as? [String: Any],
                let id = emote["emoteID"] as? String,
                let url = URL(string: "https://static-cdn.jtvnw.net/emoticons/v2/\(id)/default/dark/2.0") {
-                parts.append(.emote(ChatEmote(name: text, url: url, aspect: 1)))
+                parts.append(.emote(ChatEmote(name: fragmentText, url: url, aspect: 1)))
             } else {
-                appendWords(text, to: &parts)
+                appendWords(fragmentText, to: &parts)
             }
         }
 
         let sentAt = (node["createdAt"] as? String).flatMap { PlaylistStitcher.date($0) }
         return (offset, ChatMessage(author: author, color: color, parts: parts, isAction: false,
-                                    sentAt: sentAt, twitchId: node["id"] as? String))
+                                    sentAt: sentAt, twitchId: node["id"] as? String,
+                                    login: (commenter?["login"] as? String ?? author).lowercased(),
+                                    badges: badgeURLs(badgeKeys),
+                                    mentionsMe: Self.isMention(text)))
+    }
+
+    // MARK: - Shared
+
+    private func show(_ new: [ChatMessage]) {
+        messages.append(contentsOf: new)
+        if messages.count > maxMessages {
+            messages.removeFirst(messages.count - maxMessages)
+        }
+        log.append(contentsOf: new)
+        if log.count > maxLog { log.removeFirst(log.count - maxLog) }
+    }
+
+    /// What this user said while you've been watching, oldest first.
+    func messages(from login: String) -> [ChatMessage] {
+        log.filter { $0.login == login }
+    }
+
+    private func badgeURLs(_ keys: [String]) -> [URL] {
+        keys.compactMap { badgeMap[$0] }
+    }
+
+    /// Names that count as a mention: your login, plus any set in Chat Settings.
+    static var mentionNames: [String] {
+        var names = (UserDefaults.standard.string(forKey: "chat.mentionNames") ?? "")
+            .split(whereSeparator: { $0 == "," || $0.isWhitespace })
+            .map { $0.lowercased() }
+        if let me = UserDefaults.standard.string(forKey: "auth.login"), !me.isEmpty {
+            names.append(me.lowercased())
+        }
+        return names.filter { !$0.isEmpty }
+    }
+
+    static func isMention(_ text: String) -> Bool {
+        let names = mentionNames
+        guard !names.isEmpty else { return false }
+        let words = text.lowercased()
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" })
+        return words.contains { names.contains(String($0)) }
     }
 
     // MARK: - Socket
@@ -338,7 +401,7 @@ final class ChatClient: ObservableObject {
             if messages.isEmpty { status = "Syncing chat with the video…" }
             return
         }
-        messages.append(contentsOf: buffer.prefix(ready))
+        show(Array(buffer.prefix(ready)))
         buffer.removeFirst(ready)
         if messages.count > maxMessages {
             messages.removeFirst(messages.count - maxMessages)
@@ -412,7 +475,10 @@ final class ChatClient: ObservableObject {
             parts: buildParts(text: text, emoteTag: tags["emotes"] ?? ""),
             isAction: isAction,
             sentAt: Double(tags["tmi-sent-ts"] ?? "").map { Date(timeIntervalSince1970: $0 / 1000) },
-            twitchId: tags["id"]
+            twitchId: tags["id"],
+            login: nick.lowercased(),
+            badges: badgeURLs((tags["badges"] ?? "").split(separator: ",").map(String.init)),
+            mentionsMe: Self.isMention(text)
         )
     }
 
