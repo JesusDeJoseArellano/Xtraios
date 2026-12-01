@@ -107,3 +107,54 @@ struct Quality: Identifiable, Hashable {
     let name: String
     let url: URL
 }
+
+/// Language / tag filter for stream lists.
+struct StreamFilter: Hashable {
+    var language = ""     // ISO code like "en", or "" for any
+    var tag = ""
+
+    var isActive: Bool { !language.isEmpty || !tag.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    func matches(language lang: String, tags: [String]) -> Bool {
+        if !language.isEmpty, lang.lowercased() != language.lowercased() { return false }
+        let t = tag.trimmingCharacters(in: .whitespaces).lowercased()
+        if !t.isEmpty, !tags.contains(where: { $0.lowercased().contains(t) }) { return false }
+        return true
+    }
+
+    static let languages: [(code: String, name: String)] = [
+        ("", "Any language"), ("en", "English"), ("es", "Spanish"), ("pt", "Portuguese"),
+        ("de", "German"), ("fr", "French"), ("it", "Italian"), ("ru", "Russian"), ("ja", "Japanese"),
+        ("ko", "Korean"), ("zh", "Chinese"), ("pl", "Polish"), ("tr", "Turkish"), ("ar", "Arabic"),
+    ]
+}
+
+struct ChannelPanel: Identifiable, Hashable {
+    let id: String
+    let title: String?
+    let description: String?
+    let imageURL: URL?
+    let linkURL: URL?
+    var isEmpty: Bool { (title ?? "").isEmpty && (description ?? "").isEmpty && imageURL == nil }
+}
+
+struct ScheduleSegment: Identifiable, Hashable {
+    let id: String
+    let start: Date
+    let end: Date?
+    let title: String
+    let category: String?
+}
+
+/// A game you follow (stored on the device).
+struct FollowedGame: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let displayName: String
+    let boxArt: String?
+
+    var item: GameItem {
+        GameItem(id: id, name: name, displayName: displayName, viewers: 0,
+                 boxArtURL: boxArt.flatMap(URL.init(string:)))
+    }
+}

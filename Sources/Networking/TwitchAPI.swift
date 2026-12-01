@@ -194,17 +194,8 @@ final class TwitchAPI {
         var last: String?
         for e in edges {
             last = (e["cursor"] as? String) ?? last
-            guard let n = e["node"] as? [String: Any], let id = n["id"] as? String else { continue }
-            items.append(VideoItem(
-                id: id,
-                title: (n["title"] as? String) ?? "",
-                lengthSeconds: int(n["lengthSeconds"]),
-                viewCount: int(n["viewCount"]),
-                createdAt: date(n["createdAt"]),
-                thumbnailURL: url(n["previewThumbnailURL"]),
-                gameName: (n["game"] as? [String: Any])?["displayName"] as? String,
-                channelName: (n["owner"] as? [String: Any])?["displayName"] as? String ?? login
-            ))
+            guard let n = e["node"] as? [String: Any], let v = parseVideo(n, channel: login) else { continue }
+            items.append(v)
         }
         return PageResult(items: items, cursor: last)
     }
@@ -554,6 +545,128 @@ final class TwitchAPI {
             avatarURL: url(b["profileImageURL"]),
             gameName: (n["game"] as? [String: Any])?["displayName"] as? String
         )
+    }
+
+    private func parseVideo(_ n: [String: Any], channel: String) -> VideoItem? {
+        guard let id = n["id"] as? String else { return nil }
+        return VideoItem(
+            id: id,
+            title: (n["title"] as? String) ?? "",
+            lengthSeconds: int(n["lengthSeconds"]),
+            viewCount: int(n["viewCount"]),
+            createdAt: date(n["createdAt"]),
+            thumbnailURL: url(n["previewThumbnailURL"]),
+            gameName: (n["game"] as? [String: Any])?["displayName"] as? String,
+            channelName: (n["owner"] as? [String: Any])?["displayName"] as? String ?? channel
+        )
+    }
+
+    // MARK: - Filters, search, channel extras
+
+    /// Live streams (all, or one game) matching a language and/or tag. Twitch's API doesn't
+    /// reliably filter, so pages are filtered here, fetching up to 5 pages to find matches.
+    func filteredStreams(game: String?, filter: StreamFilter, after: String?) async throws -> PageResult<StreamItem> {
+        let fields = streamFields + " freeformTags { name } broadcaster { broadcastSettings { language } }"
+        let q: String
+        if game != nil {
+            q = """
+            query($name: String!, $first: Int!, $after: Cursor) {
+              game(name: $name) { streams(first: $first, after: $after) { edges { cursor node { \(fields) } } } }
+            }
+            """
+        } else {
+            q = """
+            query($first: Int!, $after: Cursor) {
+              streams(first: $first, after: $after) { edges { cursor node { \(fields) } } }
+            }
+            """
+        }
+        var cursor = after
+        var found: [StreamItem] = []
+        for _ in 0..<5 {
+            var v = vars(first: 30, after: cursor)
+            if let game { v["name"] = game }
+            let d = try await gql(q, variables: v)
+            let conn = game != nil ? (d["game"] as? [String: Any])?["streams"] : d["streams"]
+            let edges = (conn as? [String: Any])?["edges"] as? [[String: Any]] ?? []
+            if edges.isEmpty { return PageResult(items: found, cursor: nil) }
+            for e in edges {
+                cursor = (e["cursor"] as? String) ?? cursor
+                guard let n = e["node"] as? [String: Any], let stream = parseStream(n) else { continue }
+                let tags = (n["freeformTags"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+                let lang = (((n["broadcaster"] as? [String: Any])?["broadcastSettings"] as? [String: Any])?["language"] as? String) ?? ""
+                if filter.matches(language: lang, tags: tags) { found.append(stream) }
+            }
+            if !found.isEmpty { break }
+        }
+        return PageResult(items: found, cursor: cursor)
+    }
+
+    func searchGames(_ text: String) async throws -> [GameItem] {
+        let q = """
+        query($q: String!) {
+          searchFor(userQuery: $q, platform: "web", options: { targets: [{ index: GAME }] }) {
+            games { edges { item { ... on Game { id name displayName viewersCount boxArtURL(width: 285, height: 380) } } } }
+          }
+        }
+        """
+        let d = try await gql(q, variables: ["q": text])
+        let edges = ((d["searchFor"] as? [String: Any])?["games"] as? [String: Any])?["edges"] as? [[String: Any]] ?? []
+        return parseGames(["edges": edges.map { ["node": $0["item"] ?? [:]] }]).items
+    }
+
+    func searchVideos(_ text: String) async throws -> [VideoItem] {
+        let q = """
+        query($q: String!) {
+          searchFor(userQuery: $q, platform: "web", options: { targets: [{ index: VOD }] }) {
+            videos { edges { item { ... on Video {
+              id title lengthSeconds viewCount createdAt previewThumbnailURL(width: 640, height: 360)
+              game { displayName } owner { displayName }
+            } } } }
+          }
+        }
+        """
+        let d = try await gql(q, variables: ["q": text])
+        let edges = ((d["searchFor"] as? [String: Any])?["videos"] as? [String: Any])?["edges"] as? [[String: Any]] ?? []
+        return edges.compactMap { ($0["item"] as? [String: Any]).flatMap { parseVideo($0, channel: "") } }
+    }
+
+    /// The panels under a channel's About section.
+    func panels(login: String) async -> [ChannelPanel] {
+        let q = """
+        query($login: String!) {
+          user(login: $login) { panels { id ... on DefaultPanel { title description imageURL linkURL } } }
+        }
+        """
+        guard let d = try? await gql(q, variables: ["login": login.lowercased()]) else { return [] }
+        return ((d["user"] as? [String: Any])?["panels"] as? [[String: Any]] ?? []).compactMap { p in
+            let panel = ChannelPanel(
+                id: p["id"] as? String ?? UUID().uuidString,
+                title: p["title"] as? String,
+                description: p["description"] as? String,
+                imageURL: url(p["imageURL"]),
+                linkURL: url(p["linkURL"]))
+            return panel.isEmpty ? nil : panel
+        }
+    }
+
+    /// Upcoming streams from the channel's schedule.
+    func schedule(login: String) async -> [ScheduleSegment] {
+        let q = """
+        query($login: String!) {
+          user(login: $login) { channel { schedule { segments { id startAt endAt title categories { displayName } } } } }
+        }
+        """
+        guard let d = try? await gql(q, variables: ["login": login.lowercased()]) else { return [] }
+        let segs = (((d["user"] as? [String: Any])?["channel"] as? [String: Any])?["schedule"] as? [String: Any])?["segments"] as? [[String: Any]] ?? []
+        return segs.compactMap { s in
+            guard let start = date(s["startAt"]), start > Date().addingTimeInterval(-3600) else { return nil }
+            return ScheduleSegment(id: s["id"] as? String ?? UUID().uuidString, start: start, end: date(s["endAt"]),
+                                   title: s["title"] as? String ?? "",
+                                   category: (s["categories"] as? [[String: Any]])?.first?["displayName"] as? String)
+        }
+        .sorted { $0.start < $1.start }
+        .prefix(10).map { $0 }
     }
 
     private func parseStreams(_ conn: Any?) -> PageResult<StreamItem> {

@@ -129,7 +129,8 @@ struct FollowingView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if store.channels.isEmpty && history.continueWatching.isEmpty && bookmarks.items.isEmpty {
+                if store.channels.isEmpty && history.continueWatching.isEmpty && bookmarks.items.isEmpty
+                    && GameFollowStore.shared.games.isEmpty {
                     VStack(spacing: 8) {
                         Image(systemName: "heart").font(.largeTitle)
                         Text("No followed channels yet").font(.headline)
@@ -140,6 +141,7 @@ struct FollowingView: View {
                     ScrollView {
                         ContinueWatchingRow()
                         SavedRow()
+                        FollowedGamesRow()
 
                         LazyVGrid(
                             columns: [GridItem(.adaptive(minimum: 320), spacing: 14, alignment: .top)],
@@ -227,5 +229,65 @@ struct FollowingView: View {
         }
         details = result
         store.updateProfiles(result)
+    }
+}
+
+// MARK: - Followed games
+
+@MainActor
+final class GameFollowStore: ObservableObject {
+    static let shared = GameFollowStore()
+    @Published private(set) var games: [FollowedGame] = []
+    private let key = "followedGames.v1"
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: key),
+           let decoded = try? JSONDecoder().decode([FollowedGame].self, from: data) {
+            games = decoded
+        }
+    }
+
+    func isFollowing(_ id: String) -> Bool { games.contains { $0.id == id } }
+
+    func toggle(_ game: GameItem) {
+        if isFollowing(game.id) {
+            games.removeAll { $0.id == game.id }
+        } else {
+            games.append(FollowedGame(id: game.id, name: game.name, displayName: game.displayName,
+                                      boxArt: game.boxArtURL?.absoluteString))
+        }
+        if let data = try? JSONEncoder().encode(games) { UserDefaults.standard.set(data, forKey: key) }
+    }
+}
+
+/// Followed games on the Following tab.
+struct FollowedGamesRow: View {
+    @ObservedObject private var store = GameFollowStore.shared
+
+    var body: some View {
+        if !store.games.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Games").font(.headline).padding(.horizontal, 14)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 10) {
+                        ForEach(store.games) { game in
+                            NavigationLink(value: game.item) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Color.clear
+                                        .aspectRatio(3 / 4, contentMode: .fit)
+                                        .overlay(RemoteImage(url: game.boxArt.flatMap(URL.init(string:))))
+                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    Text(game.displayName).font(.caption2).lineLimit(1)
+                                }
+                                .frame(width: 84)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                }
+            }
+            .padding(.top, 8)
+        }
     }
 }

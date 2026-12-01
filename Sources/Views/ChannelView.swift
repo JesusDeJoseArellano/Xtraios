@@ -4,6 +4,8 @@ struct ChannelView: View {
     enum Tab: String, CaseIterable, Identifiable {
         case videos = "Videos"
         case clips = "Clips"
+        case about = "About"
+        case chat = "Chat"
         var id: String { rawValue }
     }
 
@@ -51,6 +53,10 @@ struct ChannelView: View {
                     NavigationLink(value: clip.request) { ClipCard(clip: clip) }
                         .buttonStyle(.plain)
                 }
+            case .about:
+                ChannelAboutView(login: login, description: detail?.description ?? "")
+            case .chat:
+                ChannelChatView(login: login, userId: detail?.id)
             }
         }
         .navigationTitle(detail?.displayName ?? login)
@@ -110,5 +116,84 @@ struct ChannelView: View {
             .padding(.horizontal, 14)
             .padding(.top, 8)
         }
+    }
+}
+
+/// Description, schedule and panels.
+struct ChannelAboutView: View {
+    let login: String
+    let description: String
+    @State private var panels: [ChannelPanel] = []
+    @State private var schedule: [ScheduleSegment] = []
+    @State private var loaded = false
+
+    private static let when: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEE MMM d · h:mm a"
+        return f
+    }()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if !description.isEmpty {
+                    Text(description).font(.subheadline)
+                }
+                if !schedule.isEmpty {
+                    Text("Schedule").font(.headline)
+                    ForEach(schedule) { s in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(Self.when.string(from: s.start)).font(.caption.weight(.semibold))
+                            Text([s.title, s.category].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                ForEach(panels) { p in
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let t = p.title, !t.isEmpty { Text(t).font(.headline) }
+                        if let img = p.imageURL {
+                            Group {
+                                if let link = p.linkURL {
+                                    Link(destination: link) { RemoteImage(url: img, contentMode: .fit) }
+                                } else {
+                                    RemoteImage(url: img, contentMode: .fit)
+                                }
+                            }
+                            .frame(maxWidth: 320)
+                        }
+                        if let d = p.description, !d.isEmpty {
+                            Text((try? AttributedString(markdown: d)) ?? AttributedString(d))
+                                .font(.footnote)
+                        }
+                    }
+                }
+                if loaded && panels.isEmpty && schedule.isEmpty && description.isEmpty {
+                    Text("Nothing here yet.").foregroundStyle(.secondary)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .task {
+            async let p = TwitchAPI.shared.panels(login: login)
+            async let s = TwitchAPI.shared.schedule(login: login)
+            panels = await p
+            schedule = await s
+            loaded = true
+        }
+    }
+}
+
+/// The channel's chat without the video (works while offline too).
+struct ChannelChatView: View {
+    let login: String
+    let userId: String?
+    @StateObject private var chat = ChatClient()
+
+    var body: some View {
+        ChatView(chat: chat)
+            .onAppear { chat.connect(login: login, userId: userId) }
+            .onDisappear { chat.stop() }
     }
 }
