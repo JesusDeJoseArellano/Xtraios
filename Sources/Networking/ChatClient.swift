@@ -3,7 +3,16 @@ import SwiftUI
 
 enum ChatPart: Hashable {
     case word(String)
-    case emote(url: URL, name: String)
+    case emote(ChatEmote)
+}
+
+struct ChatEmote: Hashable {
+    let name: String
+    let url: URL
+    /// width / height if known up front; otherwise taken from the image once it loads.
+    let aspect: CGFloat?
+    /// Zero-width emotes stacked on top of this one.
+    var overlays: [ChatEmote] = []
 }
 
 struct ChatMessage: Identifiable {
@@ -40,7 +49,7 @@ final class ChatClient: ObservableObject {
     private var receiveTask: Task<Void, Never>?
     private var flushTask: Task<Void, Never>?
     private var buffer: [ChatMessage] = []
-    private var thirdParty: [String: URL] = [:]
+    private var thirdParty: [String: EmoteInfo] = [:]
     var hasKEKW: Bool { thirdParty["KEKW"] != nil }
     private var channel = ""
     private var stopped = true
@@ -229,8 +238,15 @@ final class ChatClient: ObservableObject {
         func addText(_ str: String) {
             for w in str.split(separator: " ", omittingEmptySubsequences: true) {
                 let word = String(w)
-                if let url = thirdParty[word] {
-                    parts.append(.emote(url: url, name: word))
+                if let info = thirdParty[word] {
+                    let emote = ChatEmote(name: word, url: info.url, aspect: info.aspect)
+                    // Zero-width emotes sit on top of the emote right before them.
+                    if info.zeroWidth, case .emote(var base)? = parts.last {
+                        base.overlays.append(emote)
+                        parts[parts.count - 1] = .emote(base)
+                    } else {
+                        parts.append(.emote(emote))
+                    }
                 } else {
                     parts.append(.word(word))
                 }
@@ -243,7 +259,8 @@ final class ChatClient: ObservableObject {
             addText(slice(pos..<r.start))
             let name = slice(r.start..<(r.end + 1))
             if let url = URL(string: "https://static-cdn.jtvnw.net/emoticons/v2/\(r.id)/default/dark/2.0") {
-                parts.append(.emote(url: url, name: name))
+                // Twitch emotes are square.
+                parts.append(.emote(ChatEmote(name: name, url: url, aspect: 1)))
             }
             pos = r.end + 1
         }
