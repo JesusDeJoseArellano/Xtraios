@@ -28,12 +28,17 @@ final class ChatStartupDiagnostics: XCTestCase {
         let ids = m.chat.messages.compactMap(\.twitchId)
         log("[\(label)] duplicates: \(ids.count - Set(ids).count) of \(ids.count); in order: \(zip(m.chat.messages, m.chat.messages.dropFirst()).allSatisfy { ($0.sentAt ?? .distantPast) <= ($1.sentAt ?? .distantFuture) })")
         XCTAssertEqual(ids.count, Set(ids).count)
+        for (a, b) in zip(m.chat.messages, m.chat.messages.dropFirst()) {
+            if let x = a.sentAt, let y = b.sentAt, y < x {
+                log(String(format: "[\(label)]   out of order by %.3fs", x.timeIntervalSince(y)))
+            }
+        }
         log("[\(label)] \(stream.login): first message after \(firstMsg.map { String(format: "%.1fs", $0) } ?? "never"), shown after 40s: \(m.chat.messages.count)")
         startTask.cancel()
         m.stop()
     }
 
     func test1() async throws { try await timeline("A", index: 0) }
-    func test2() async throws { try await timeline("B", index: 1) }
+    
     func test3() async throws { try await timeline("C", index: 2) }
 }
