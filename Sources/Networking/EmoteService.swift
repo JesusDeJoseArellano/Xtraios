@@ -29,7 +29,8 @@ actor EmoteService {
         var merged: [String: URL] = [:]
         let all = await [b, f, s]
         for d in all { merged.merge(d) { _, new in new } }
-        globalCache = merged
+        // Don't cache an empty result, so a failed load is retried next time.
+        if !merged.isEmpty { globalCache = merged }
         return merged
     }
 
@@ -47,7 +48,10 @@ actor EmoteService {
 
     private static func json(_ urlString: String) async -> Any? {
         guard let url = URL(string: urlString) else { return nil }
-        guard let (data, resp) = try? await URLSession.shared.data(from: url),
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 6
+        req.setValue("XtraiOS/0.1", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return try? JSONSerialization.jsonObject(with: data)
     }
