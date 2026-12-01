@@ -230,7 +230,12 @@ final class PlayerModel: ObservableObject {
         }
     }
 
+    private var started = false
+
     func start() async {
+        // A minimized player re-opened keeps playing; don't start it again.
+        guard !started else { return }
+        started = true
         isLoading = true
         error = nil
         configureAudioSession()
@@ -261,6 +266,7 @@ final class PlayerModel: ObservableObject {
                     list = list.map { Quality(id: $0.id, name: $0.name, url: filter.mediaURL(for: $0.url, name: $0.id)) }
                 }
                 qualities = list
+                applyPreferredQuality()
             case .vod:
                 let url = try await api.vodMasterURL(id: request.id)
                 master = url
@@ -278,6 +284,7 @@ final class PlayerModel: ObservableObject {
                     }
                 }
                 qualities = (try? await api.variants(master: url)) ?? []
+                applyPreferredQuality()
             case .offline:
                 guard let url = DownloadStore.shared.localURL(request.id) else {
                     throw DownloadError.missing
@@ -446,7 +453,8 @@ final class PlayerModel: ObservableObject {
             // Hold each chat message until the video shows the moment it was sent.
             chat.videoClock = { [weak self] in
                 guard let self, !self.chatOnly else { return nil }
-                return self.player.currentItem?.currentDate()
+                // Positive offset: show chat earlier.
+                return self.player.currentItem?.currentDate()?.addingTimeInterval(ChatTiming.offset)
             }
             chat.connect(login: login, userId: id)
             if let id { hermes.connect(channelId: id, channelLogin: login) }
@@ -458,7 +466,27 @@ final class PlayerModel: ObservableObject {
         chat.replay(videoId: request.id) { [weak self] in
             guard let self, self.player.currentItem != nil else { return nil }
             let t = self.player.currentTime()
-            return t.isNumeric ? t.seconds : nil
+            return t.isNumeric ? t.seconds + ChatTiming.offset : nil
+        }
+    }
+
+    /// Picks the quality set for the current connection (Wi-Fi or cellular) in Settings.
+    private func applyPreferredQuality() {
+        let pref = QualityPreference.current
+        switch pref {
+        case "auto":
+            return
+        case "audio":
+            setAudioOnly(true)
+        default:
+            guard let limit = Int(pref) else { return }
+            func height(_ q: Quality) -> Int {
+                Int(q.name.prefix { $0.isNumber }) ?? (q.id == "chunked" ? 10_000 : 0)
+            }
+            let options = videoQualities.filter { height($0) > 0 }
+            let fit = options.filter { height($0) <= limit }.max { height($0) < height($1) }
+                ?? options.min { height($0) < height($1) }
+            if let fit, fit != selected { select(fit) }
         }
     }
 
@@ -509,6 +537,14 @@ struct PlayerScreen: View {
     init(request: PlaybackRequest) {
         _model = StateObject(wrappedValue: PlayerModel(request: request))
     }
+
+    /// Re-opens a player that is already running (from the mini player).
+    init(model: PlayerModel) {
+        _model = StateObject(wrappedValue: model)
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var bookmarks = BookmarkStore.shared
 
     private var isLandscapePhone: Bool { verticalSizeClass == .compact }
 
@@ -572,9 +608,32 @@ struct PlayerScreen: View {
         .toolbar(isLandscapePhone ? .hidden : .visible, for: .navigationBar)
         .toolbar(isLandscapePhone ? .hidden : .visible, for: .tabBar)
         .statusBarHidden(isLandscapePhone)
-        .task { await model.start() }
+        .task {
+            // Opening another stream replaces the mini player.
+            if let mini = MiniPlayer.shared.model, mini !== model { MiniPlayer.shared.close() }
+            await model.start()
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if model.request.kind == .vod {
+                    Button { bookmarks.toggle(model.request) } label: {
+                        Image(systemName: bookmarks.contains(model.request.id) ? "bookmark.fill" : "bookmark")
+                    }
+                }
+                if model.request.kind != .offline {
+                    Button {
+                        MiniPlayer.shared.minimize(model)
+                        if MiniPlayer.shared.isExpanded == false { dismiss() }
+                    } label: {
+                        Image(systemName: "rectangle.bottomhalf.inset.filled")
+                    }
+                }
+            }
+        }
         .onAppear { scheduleHide() }
-        .onDisappear { model.stop() }
+        .onDisappear {
+            if !MiniPlayer.shared.keepsPlaying(model) { model.stop() }
+        }
     }
 
     private func clamp(_ v: Double, _ lo: Double, _ hi: Double) -> Double { min(max(v, lo), hi) }

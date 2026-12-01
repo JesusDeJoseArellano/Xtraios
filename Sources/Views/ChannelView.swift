@@ -39,6 +39,12 @@ struct ChannelView: View {
                 PagedGrid(list: videos, minWidth: 300) { video in
                     NavigationLink(value: video.request) { VideoCard(video: video) }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button { BookmarkStore.shared.toggle(video.request) } label: {
+                                Label(BookmarkStore.shared.contains(video.id) ? "Remove from Saved" : "Save for later",
+                                      systemImage: "bookmark")
+                            }
+                        }
                 }
             case .clips:
                 PagedGrid(list: clips, minWidth: 300) { clip in

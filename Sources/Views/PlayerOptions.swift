@@ -172,6 +172,7 @@ struct ChatSettingsView: View {
     @AppStorage("chat.statusLine") private var statusLine = true
     @AppStorage("chat.mentionNames") private var mentionNames = ""
     @AppStorage("chat.blockedWords") private var blockedWords = ""
+    @AppStorage("chat.delayOffset") private var delayOffset = 0.0
     @AppStorage("chat.autoClaim") private var autoClaim = true
     @AppStorage("chat.followRaids") private var followRaids = false
     @AppStorage("chat.showPolls") private var showPolls = true
@@ -215,6 +216,17 @@ struct ChatSettingsView: View {
             Section {
                 Toggle("Show Timestamps", isOn: $timestamps)
                 Toggle("Animated Emotes", isOn: $animatedEmotes)
+            }
+            Section {
+                Stepper(value: $delayOffset, in: -15...15, step: 0.5) {
+                    Text(delayOffset == 0 ? "In sync" : String(format: "%+.1f s (%@)", delayOffset,
+                                                               delayOffset > 0 ? "earlier" : "later"))
+                        .monospacedDigit()
+                }
+            } header: {
+                Text("Chat timing")
+            } footer: {
+                Text("If chat is ahead of or behind the video, nudge it here. Applies to live chat and VOD replay.")
             }
             Section {
                 Toggle("Auto-claim channel points bonus", isOn: $autoClaim)

@@ -3,6 +3,7 @@ import SwiftUI
 struct RootView: View {
     @State private var selection = 1   // 0 Live, 1 Following, 2 Games, 3 Search, 4 Downloads
     @ObservedObject private var alerts = LiveAlerts.shared
+    @ObservedObject private var mini = MiniPlayer.shared
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -22,6 +23,22 @@ struct RootView: View {
             DownloadsView()
                 .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
                 .tag(4)
+        }
+        .overlay(alignment: .bottomTrailing) { MiniPlayerOverlay() }
+        .fullScreenCover(isPresented: Binding(
+            get: { mini.isExpanded && mini.model != nil },
+            set: { if !$0 { mini.isExpanded = false } })) {
+            if let model = mini.model {
+                NavigationStack {
+                    PlayerScreen(model: model)
+                        .xtraDestinations()
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close") { mini.close() }
+                            }
+                        }
+                }
+            }
         }
         // Tapped a go-live notification.
         .fullScreenCover(item: $alerts.pendingOpen) { request in

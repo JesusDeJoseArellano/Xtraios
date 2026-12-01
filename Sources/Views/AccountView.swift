@@ -165,8 +165,22 @@ struct AccountView: View {
 /// Settings that aren't about a single stream.
 struct SettingsSections: View {
     @ObservedObject private var alerts = LiveAlerts.shared
+    @AppStorage("quality.wifi") private var wifiQuality = "auto"
+    @AppStorage("quality.cellular") private var cellQuality = "auto"
 
     var body: some View {
+        Section {
+            Picker("On Wi-Fi", selection: $wifiQuality) {
+                ForEach(QualityPreference.options, id: \.value) { Text($0.label).tag($0.value) }
+            }
+            Picker("On cellular", selection: $cellQuality) {
+                ForEach(QualityPreference.options, id: \.value) { Text($0.label).tag($0.value) }
+            }
+        } header: {
+            Text("Default quality")
+        } footer: {
+            Text("Streams and VODs start at this quality (or the closest below it). You can still change it in the player.")
+        }
         Section {
             Toggle("Go-live alerts", isOn: $alerts.enabled)
         } header: {

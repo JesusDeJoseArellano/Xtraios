@@ -184,3 +184,48 @@ struct ContinueWatchingRow: View {
         }
     }
 }
+
+/// Horizontal row of VODs saved for later.
+struct SavedRow: View {
+    @ObservedObject private var store = BookmarkStore.shared
+
+    var body: some View {
+        if !store.items.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Saved for Later")
+                    .font(.headline)
+                    .padding(.horizontal, 14)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        ForEach(store.items) { entry in
+                            NavigationLink(value: entry.request) {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Color.clear
+                                        .aspectRatio(16 / 9, contentMode: .fit)
+                                        .overlay(RemoteImage(url: entry.thumbnail.flatMap(URL.init(string:))))
+                                        .overlay(alignment: .bottomTrailing) {
+                                            if entry.duration > 0 {
+                                                Badge(text: Fmt.duration(Int(entry.duration))).padding(6)
+                                            }
+                                        }
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    Text(entry.title).font(.caption.weight(.semibold)).lineLimit(1)
+                                    Text(entry.channelName).font(.caption2).foregroundStyle(.secondary)
+                                }
+                                .frame(width: 220)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(role: .destructive) { store.toggle(entry.request) } label: {
+                                    Label("Remove", systemImage: "bookmark.slash")
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                }
+            }
+            .padding(.top, 8)
+        }
+    }
+}
