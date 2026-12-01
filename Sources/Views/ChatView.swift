@@ -47,14 +47,31 @@ struct FlowLayout: Layout {
 struct EmoteImage: View {
     let url: URL
     let name: String
+    @State private var attempt = 0
+
+    /// The same emote in other image formats, tried in order if one fails to load.
+    private var candidates: [URL] {
+        let s = url.absoluteString
+        guard s.hasSuffix(".webp") else { return [url] }
+        let base = String(s.dropLast(5))
+        return [url] + [base + ".png", base + ".gif", base].compactMap { URL(string: $0) }
+    }
 
     var body: some View {
-        AsyncImage(url: url) { phase in
+        let options = candidates
+        let index = min(attempt, options.count - 1)
+        AsyncImage(url: options[index]) { phase in
             if let image = phase.image {
                 image.resizable().scaledToFit().frame(height: 22)
             } else if phase.error != nil {
-                // Image failed to load: fall back to the emote's name.
-                Text(name).font(.footnote)
+                if index < options.count - 1 {
+                    Color.clear
+                        .frame(width: 22, height: 22)
+                        .onAppear { attempt += 1 }
+                } else {
+                    // Every format failed: show the emote's name (orange = image failed).
+                    Text(name).font(.footnote).foregroundColor(.orange)
+                }
             } else {
                 Color.clear.frame(width: 22, height: 22)
             }
