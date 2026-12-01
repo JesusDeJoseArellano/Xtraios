@@ -41,6 +41,8 @@ enum PlayerSettings {
     }
     /// How far behind the live edge to play when Low Latency is on (nil = AVPlayer's choice).
     nonisolated(unsafe) static var liveOffset: Double? = nil
+    /// How many of Twitch's prefetch segments to use when Low Latency is on.
+    nonisolated(unsafe) static var prefetchCount = 0
 }
 
 // MARK: - Model

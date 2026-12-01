@@ -6,16 +6,17 @@ import AVFoundation
 final class LatencyDiagnostics: XCTestCase {
     func log(_ s: String) { print("DIAG: " + s) }
 
-    func measure(_ label: String, lowLatency: Bool, offset: Double?) async throws {
+    func measure(_ label: String, lowLatency: Bool, offset: Double?, prefetch: Int = 0, seconds: Int = 120) async throws {
         UserDefaults.standard.set(lowLatency, forKey: "player.lowLatency")
         PlayerSettings.liveOffset = offset
+        PlayerSettings.prefetchCount = prefetch
         let top = try await TwitchAPI.shared.topStreams(first: 1, after: nil)
         let m = PlayerModel(request: top.items[0].request)
         await m.start()
         var lats: [Double] = []
         var lastDate: Date?
         var backJumps = 0, frozen = 0
-        for t in stride(from: 3, through: 60, by: 3) {
+        for t in stride(from: 3, through: seconds, by: 3) {
             try await Task.sleep(nanoseconds: 3_000_000_000)
             let item = m.player.currentItem
             let d = item?.currentDate()
@@ -27,7 +28,7 @@ final class LatencyDiagnostics: XCTestCase {
                 if abs(dd) < 0.3 { frozen += 1 }
             }
             lastDate = d
-            if t % 12 == 0 {
+            if t % 24 == 0 || item?.status == .failed {
                 let err = item?.errorLog()?.events.last
                 log(String(format: "[%@] t=%02d latency=%.1fs chatSync=%@ stalls=%d err=%@", label, t, lat,
                            m.chat.syncDelay.map { String(format: "%.1f", $0) } ?? "nil",
@@ -35,6 +36,9 @@ final class LatencyDiagnostics: XCTestCase {
                            err.map { "\($0.errorStatusCode) \(($0.errorComment ?? "").prefix(80))" } ?? "none"))
             }
         }
+        if let e = m.player.currentItem?.error { log("[\(label)] ITEM FAILED: \(e)") }
+        let errs = Set((m.player.currentItem?.errorLog()?.events ?? []).map { "\($0.errorStatusCode)" })
+        log("[\(label)] distinct error codes: \(errs.sorted())")
         let avg = lats.reduce(0, +) / Double(max(lats.count, 1))
         log(String(format: "SUMMARY [%@] avg latency %.1fs (min %.1f max %.1f) stalls=%d backJumps=%d frozenTicks=%d",
                    label, avg, lats.min() ?? 0, lats.max() ?? 0,
@@ -44,7 +48,6 @@ final class LatencyDiagnostics: XCTestCase {
         PlayerSettings.liveOffset = nil
     }
 
-    func test1_off() async throws { try await measure("off", lowLatency: false, offset: nil) }
-    func test2_on() async throws { try await measure("low latency", lowLatency: true, offset: nil) }
-    func test3_onOffset4() async throws { try await measure("low latency + 4s offset", lowLatency: true, offset: 4) }
+    func test1_targetOnly() async throws { try await measure("target only", lowLatency: true, offset: nil, prefetch: 0) }
+    func test2_prefetch1() async throws { try await measure("prefetch 1", lowLatency: true, offset: nil, prefetch: 1) }
 }

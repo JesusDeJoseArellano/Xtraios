@@ -116,7 +116,7 @@ struct PlaylistStitcher {
         // the duplicate check above skips it later. Times continue from the last listed segment.
         if lowLatency, !adsPresent {
             var t = lastPDT
-            for uri in prefetch {
+            for uri in prefetch.prefix(PlayerSettings.prefetchCount) {
                 defer { t = t?.addingTimeInterval(lastDuration) }
                 if window.contains(where: { $0.uri == uri }) { continue }
                 if let last = window.last, let p = t, let lp = last.pdt,
