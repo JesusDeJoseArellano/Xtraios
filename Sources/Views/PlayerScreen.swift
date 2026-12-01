@@ -189,22 +189,28 @@ struct PlayerScreen: View {
     var body: some View {
         // One layout for both orientations, so the player view is never torn down on rotation
         // (rotating into fullscreen used to destroy it and break playback).
-        VStack(spacing: 0) {
-            playerArea
-                .aspectRatio(isLandscapePhone ? nil : 16 / 9, contentMode: .fit)
-                .frame(maxWidth: .infinity, maxHeight: isLandscapePhone ? .infinity : nil)
-                .background(Color.black)
-                .ignoresSafeArea(.container, edges: isLandscapePhone ? .all : [])
-            if !isLandscapePhone {
-                infoBar
-                Divider()
-                if model.request.kind == .live {
-                    ChatView(chat: model.chat)
-                } else {
-                    Spacer()
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                playerArea
+                    .frame(
+                        width: geo.size.width,
+                        height: isLandscapePhone ? geo.size.height : geo.size.width * 9 / 16
+                    )
+                    .background(Color.black)
+                if !isLandscapePhone {
+                    infoBar
+                    Divider()
+                    if model.request.kind == .live {
+                        ChatView(chat: model.chat)
+                    } else {
+                        Spacer()
+                    }
                 }
             }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
+        .ignoresSafeArea(.container, edges: isLandscapePhone ? .all : [])
+        .background(Color.black.opacity(isLandscapePhone ? 1 : 0))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(isLandscapePhone ? .hidden : .visible, for: .navigationBar)
         .toolbar(isLandscapePhone ? .hidden : .visible, for: .tabBar)
