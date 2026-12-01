@@ -262,19 +262,48 @@ final class TwitchAPI {
 
     // MARK: - Playback
 
-    func liveMasterURL(login: String) async throws -> URL {
+    func liveMasterURL(login: String, playerType: String = "site", platform: String = "web") async throws -> URL {
         let q = """
-        query($login: String!) {
-          streamPlaybackAccessToken(channelName: $login, params: { platform: "web", playerBackend: "mediaplayer", playerType: "site" }) {
+        query($login: String!, $platform: String!, $playerType: String!) {
+          streamPlaybackAccessToken(channelName: $login, params: { platform: $platform, playerBackend: "mediaplayer", playerType: $playerType }) {
             value signature
           }
         }
         """
-        let d = try await gql(q, variables: ["login": login.lowercased()])
+        let d = try await gql(q, variables: [
+            "login": login.lowercased(),
+            "platform": platform,
+            "playerType": playerType
+        ])
         guard let t = d["streamPlaybackAccessToken"] as? [String: Any],
               let value = t["value"] as? String,
               let sig = t["signature"] as? String else { throw APIError.malformed }
         return try usher(path: "api/channel/hls/\(login.lowercased()).m3u8", token: value, sig: sig)
+    }
+
+    /// Tries different player types and returns the first stream whose playlist has no stitched ads.
+    /// Falls back to the normal stream if every attempt has ads or fails.
+    func liveMasterURLAdFree(login: String) async throws -> (url: URL, adFree: Bool) {
+        let attempts: [(String, String)] = [("site", "web"), ("embed", "web"), ("popout", "web"), ("autoplay", "android")]
+        var firstWorking: URL?
+        for (type, platform) in attempts {
+            guard let master = try? await liveMasterURL(login: login, playerType: type, platform: platform) else { continue }
+            if firstWorking == nil { firstWorking = master }
+            if await playlistIsClean(master: master) { return (master, true) }
+        }
+        guard let fallback = firstWorking else { throw APIError.malformed }
+        return (fallback, false)
+    }
+
+    private func playlistIsClean(master: URL) async -> Bool {
+        guard let (data, _) = try? await session.data(from: master),
+              let text = String(data: data, encoding: .utf8) else { return false }
+        let lines = text.components(separatedBy: .newlines)
+        guard let media = lines.first(where: { $0.hasPrefix("http") }),
+              let mediaURL = URL(string: media),
+              let (mdata, _) = try? await session.data(from: mediaURL),
+              let mtext = String(data: mdata, encoding: .utf8) else { return false }
+        return !mtext.contains("stitched")
     }
 
     func vodMasterURL(id: String) async throws -> URL {
