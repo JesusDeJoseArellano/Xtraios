@@ -46,17 +46,19 @@ struct FlowLayout: Layout {
 
 struct EmoteImage: View {
     let url: URL
+    let name: String
 
     var body: some View {
         AsyncImage(url: url) { phase in
             if let image = phase.image {
-                image.resizable().scaledToFit()
+                image.resizable().scaledToFit().frame(height: 22)
+            } else if phase.error != nil {
+                // Image failed to load: fall back to the emote's name.
+                Text(name).font(.footnote)
             } else {
-                Color.clear
+                Color.clear.frame(width: 22, height: 22)
             }
         }
-        .frame(height: 22)
-        .frame(minWidth: 22)
     }
 }
 
@@ -74,8 +76,8 @@ struct ChatRow: View {
                     Text(word)
                         .font(.footnote)
                         .italic(message.isAction)
-                case .emote(let url, _):
-                    EmoteImage(url: url)
+                case .emote(let url, let name):
+                    EmoteImage(url: url, name: name)
                 }
             }
         }
@@ -87,27 +89,36 @@ struct ChatView: View {
     @ObservedObject var chat: ChatClient
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(chat.messages) { message in
-                        ChatRow(message: message).id(message.id)
+        VStack(spacing: 0) {
+            Text("BTTV/FFZ/7TV emotes loaded: \(chat.emoteCount)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(chat.messages) { message in
+                            ChatRow(message: message).id(message.id)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                }
+                .onChange(of: chat.messages.last?.id) { lastId in
+                    if let lastId = lastId {
+                        proxy.scrollTo(lastId, anchor: .bottom)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
             }
-            .onChange(of: chat.messages.last?.id) { lastId in
-                if let lastId = lastId {
-                    proxy.scrollTo(lastId, anchor: .bottom)
+            .overlay {
+                if chat.messages.isEmpty {
+                    Text(chat.status)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
-            }
-        }
-        .overlay {
-            if chat.messages.isEmpty {
-                Text(chat.status)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
             }
         }
     }
