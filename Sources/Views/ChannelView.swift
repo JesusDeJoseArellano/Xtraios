@@ -72,6 +72,11 @@ struct ChannelView: View {
                         }
                     }
                     Spacer(minLength: 0)
+                    FollowButton(
+                        login: detail.login,
+                        displayName: detail.displayName,
+                        avatarURL: detail.avatarURL
+                    )
                 }
 
                 if let stream = detail.stream {
