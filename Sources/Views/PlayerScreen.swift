@@ -59,6 +59,12 @@ final class PlayerModel: ObservableObject {
     @Published var blockingAds = false
     @Published var isPlaying = false
     @Published var notice: String?
+    /// Playback position and length in seconds (VODs and clips; used by the seek bar).
+    @Published private(set) var currentTime: Double = 0
+    @Published private(set) var duration: Double = 0
+    /// While the user drags the seek bar, the periodic observer doesn't move the thumb.
+    var isScrubbing = false
+    private var timeObserver: Any?
     @Published var pip: AVPictureInPictureController? {
         didSet { applyPiPPolicy() }
     }
@@ -90,6 +96,38 @@ final class PlayerModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in self?.isPlaying = (status != .paused) }
             .store(in: &cancellables)
+        if request.kind != .live {
+            timeObserver = player.addPeriodicTimeObserver(
+                forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
+                queue: .main
+            ) { [weak self] time in
+                Task { @MainActor in self?.updateTime(time) }
+            }
+        }
+    }
+
+    private func updateTime(_ time: CMTime) {
+        guard let item = player.currentItem else { return }
+        var total = item.duration.isNumeric ? item.duration.seconds : 0
+        // VODs that are still being recorded have no fixed length; use what can be reached.
+        if total <= 0, let range = item.seekableTimeRanges.last?.timeRangeValue {
+            total = range.end.seconds
+        }
+        if total.isFinite, total > 0, total != duration { duration = total }
+        if !isScrubbing, time.isNumeric { currentTime = max(0, time.seconds) }
+    }
+
+    func seek(to seconds: Double) {
+        let target = min(max(0, seconds), duration > 0 ? duration : seconds)
+        currentTime = target
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in self?.isScrubbing = false }
+        }
+    }
+
+    func skip(by seconds: Double) {
+        seek(to: currentTime + seconds)
     }
 
     func togglePlay() {
@@ -276,6 +314,10 @@ final class PlayerModel: ObservableObject {
     }
 
     func stop() {
+        if let observer = timeObserver {
+            player.removeTimeObserver(observer)
+            timeObserver = nil
+        }
         player.pause()
         player.replaceCurrentItem(with: nil)
         chat.stop()
@@ -341,6 +383,8 @@ struct PlayerScreen: View {
     private let insetX: CGFloat = 50
     private let insetY: CGFloat = 16
     @State private var hideTask: Task<Void, Never>?
+    /// Seek bar position while dragging (nil when not dragging).
+    @State private var scrubTime: Double?
 
     init(request: PlaybackRequest) {
         _model = StateObject(wrappedValue: PlayerModel(request: request))
@@ -579,18 +623,37 @@ struct PlayerScreen: View {
                            startPoint: .top, endPoint: .bottom)
                 .allowsHitTesting(false)
 
-            Button {
-                model.togglePlay()
-                scheduleHide()
-            } label: {
-                Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 36))
-                    .foregroundColor(.white)
-                    .frame(width: 80, height: 80)
+            HStack(spacing: 28) {
+                if canSeek {
+                    Button { model.skip(by: -10); scheduleHide() } label: {
+                        Image(systemName: "gobackward.10")
+                            .font(.system(size: 26))
+                            .foregroundColor(.white)
+                            .frame(width: 56, height: 56)
+                    }
+                }
+                Button {
+                    model.togglePlay()
+                    scheduleHide()
+                } label: {
+                    Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 36))
+                        .foregroundColor(.white)
+                        .frame(width: 80, height: 80)
+                }
+                if canSeek {
+                    Button { model.skip(by: 10); scheduleHide() } label: {
+                        Image(systemName: "goforward.10")
+                            .font(.system(size: 26))
+                            .foregroundColor(.white)
+                            .frame(width: 56, height: 56)
+                    }
+                }
             }
 
-            VStack {
+            VStack(spacing: 4) {
                 Spacer()
+                if canSeek { seekBar }
                 HStack(spacing: 18) {
                     if model.request.kind == .live {
                         Button { model.goLive(); scheduleHide() } label: {
@@ -633,6 +696,50 @@ struct PlayerScreen: View {
                 .padding(.bottom, 10)
             }
         }
+    }
+
+    /// VODs and clips get a seek bar once their length is known.
+    private var canSeek: Bool {
+        model.request.kind != .live && model.duration > 0
+    }
+
+    private var seekBar: some View {
+        HStack(spacing: 10) {
+            Text(formatTime(scrubTime ?? model.currentTime))
+            Slider(
+                value: Binding(
+                    get: { scrubTime ?? model.currentTime },
+                    set: { scrubTime = $0 }
+                ),
+                in: 0...max(model.duration, 1),
+                onEditingChanged: { editing in
+                    if editing {
+                        model.isScrubbing = true
+                        hideTask?.cancel()
+                    } else {
+                        if let target = scrubTime {
+                            model.seek(to: target)
+                        } else {
+                            model.isScrubbing = false
+                        }
+                        scrubTime = nil
+                        scheduleHide()
+                    }
+                }
+            )
+            .tint(.white)
+            Text(formatTime(model.duration))
+        }
+        .font(.caption.monospacedDigit())
+        .foregroundColor(.white)
+        .padding(.horizontal, 16)
+    }
+
+    private func formatTime(_ seconds: Double) -> String {
+        guard seconds.isFinite else { return "0:00" }
+        let total = Int(seconds.rounded(.down))
+        let h = total / 3600, m = (total % 3600) / 60, s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
     }
 
     private var infoBar: some View {
