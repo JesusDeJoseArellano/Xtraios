@@ -40,6 +40,7 @@ final class ChatClient: ObservableObject {
     private var flushTask: Task<Void, Never>?
     private var buffer: [ChatMessage] = []
     private var thirdParty: [String: URL] = [:]
+    var hasKEKW: Bool { thirdParty["KEKW"] != nil }
     private var channel = ""
     private var stopped = true
     private let maxMessages = 150
