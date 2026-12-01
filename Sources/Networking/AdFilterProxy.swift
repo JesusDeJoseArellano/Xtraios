@@ -311,14 +311,10 @@ final class AdFilterProxy: @unchecked Sendable {
         return out.joined(separator: "\n") + "\n"
     }
 
-    /// TEMP diagnostics: pretend every primary playlist has ads.
-    nonisolated(unsafe) static var debugForceAds = false
-
     private func mediaPlaylist(_ upstream: URL, name: String) async throws -> String {
         let text = try await Self.fetchText(upstream)
         let key = name.isEmpty ? upstream.path : name
-        let hasAds = text.contains("stitched") || Self.debugForceAds
-        guard hasAds else {
+        guard text.contains("stitched") else {
             await report(false)
             return await state.stitch(text, key: key, source: "primary", adsPresent: false)
         }
@@ -327,7 +323,7 @@ final class AdFilterProxy: @unchecked Sendable {
             return await state.stitch(clean.text, key: key, source: clean.source, adsPresent: false)
         }
         // No ad-free backup right now: keep Twitch's stream with the ad segments cut out.
-        return await state.stitch(text, key: key, source: "primary", adsPresent: !Self.debugForceAds)
+        return await state.stitch(text, key: key, source: "primary", adsPresent: true)
     }
 
     private func report(_ blocking: Bool) async {
