@@ -8,6 +8,8 @@ struct EmoteInfo: Hashable {
     let aspect: CGFloat?
     /// Zero-width (overlay) emotes are drawn on top of the emote before them, like Chatsen / Chatterino.
     let zeroWidth: Bool
+    /// Not drawn at all (FFZ effect modifiers flagged "hidden").
+    var hidden = false
 }
 
 /// Loads BetterTTV, FrankerFaceZ and 7TV emotes (global + per channel) into a name -> emote map.
@@ -119,7 +121,9 @@ actor EmoteService {
                 var aspect: CGFloat?
                 if let w = e["width"] as? Double, let h = e["height"] as? Double, h > 0 { aspect = w / h }
                 let modifier = (e["modifier"] as? Bool) == true
-                if let u = URL(string: s) { m[name] = EmoteInfo(url: u, aspect: aspect, zeroWidth: modifier) }
+                // modifier_flags bit 0 = "hidden": an effect like ffzSpin with only a placeholder image.
+                let hidden = modifier && ((e["modifier_flags"] as? Int ?? 0) & 1) != 0
+                if let u = URL(string: s) { m[name] = EmoteInfo(url: u, aspect: aspect, zeroWidth: modifier, hidden: hidden) }
             }
         }
         return m

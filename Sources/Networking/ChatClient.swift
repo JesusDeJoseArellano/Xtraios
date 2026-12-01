@@ -55,6 +55,9 @@ final class ChatClient: ObservableObject {
     private var stopped = true
     private let maxMessages = 150
 
+    /// Zero-width / tag characters that render as nothing.
+    private static let invisible: Set<UInt32> = [0xE0000, 0x034F, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x00AD]
+
     private static let fallbackColors: [Color] = [
         .red, .orange, .green, .blue, .purple, .pink, .teal, .mint, .indigo, .cyan
     ]
@@ -149,7 +152,11 @@ final class ChatClient: ObservableObject {
     // MARK: - Parsing
 
     private func handle(_ payload: String) {
-        for raw in payload.split(whereSeparator: { $0 == "\r" || $0 == "\n" }) {
+        // Twitch ends every IRC line with "\r\n". In Swift "\r\n" is ONE Character, so comparing
+        // characters to "\r" or "\n" never matches: lines were never split, every message kept a
+        // trailing "\r\n" on its last word (so that word never matched an emote and rendered as
+        // two lines), and messages arriving together were merged. isNewline covers "\r\n".
+        for raw in payload.split(whereSeparator: \.isNewline) {
             let line = String(raw)
             if line.hasPrefix("PING") {
                 send("PONG :tmi.twitch.tv")
@@ -236,9 +243,17 @@ final class ChatClient: ObservableObject {
 
         var parts: [ChatPart] = []
         func addText(_ str: String) {
-            for w in str.split(separator: " ", omittingEmptySubsequences: true) {
-                let word = String(w)
+            for w in str.split(whereSeparator: \.isWhitespace) {
+                // Chat clients append invisible characters to dodge Twitch's duplicate-message
+                // filter ("KEKW \u{E0000}"). Strip them so emotes still match and nothing blank shows.
+                var clean = String.UnicodeScalarView()
+                clean.append(contentsOf: w.unicodeScalars.filter { !Self.invisible.contains($0.value) })
+                let word = String(clean)
+                if word.isEmpty { continue }
                 if let info = thirdParty[word] {
+                    // FFZ "effect" emotes (ffzSpin, ffzRainbow…) are instructions for FFZ's own
+                    // renderer, not pictures; FFZ hides them, so do the same.
+                    if info.hidden { continue }
                     let emote = ChatEmote(name: word, url: info.url, aspect: info.aspect)
                     // Zero-width emotes sit on top of the emote right before them.
                     if info.zeroWidth, case .emote(var base)? = parts.last {

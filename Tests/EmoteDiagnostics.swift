@@ -138,21 +138,6 @@ final class EmoteDiagnostics: XCTestCase {
         chat.stop()
     }
 
-    // MARK: 6. Layout of a plain message, in the same container as ChatView
-
-    func test6_layout() async throws {
-        log("=== 6. Layout ===")
-        var lines: [String] = []
-        FlowLayout.debug = { lines.append($0) }
-        let msg = ChatMessage(author: "jjumpinjaqz", color: .blue,
-                              parts: [.word("GOODNIGHT"), .word("W"), .word("STREAM")], isAction: false)
-        let view = ScrollView { LazyVStack(alignment: .leading, spacing: 4) { ChatRow(message: msg) }.padding(.horizontal, 10) }
-            .frame(width: 390, height: 200).background(Color.white)
-        try await snapshot(view, size: CGSize(width: 390, height: 200), name: "layout", wait: 2)
-        FlowLayout.debug = nil
-        for l in lines.prefix(30) { log("  " + l) }
-    }
-
     // MARK: 5. FFZ modifier emotes, raw
 
     func test5_ffzRaw() async throws {

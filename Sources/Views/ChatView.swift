@@ -5,7 +5,6 @@ import SwiftUI
 struct FlowLayout: Layout {
     var spacing: CGFloat = 4
     var lineSpacing: CGFloat = 2
-    static var debug: ((String) -> Void)?   // TEMP diagnostics
 
     private struct Row {
         var items: [(index: Int, size: CGSize)] = []
@@ -17,13 +16,11 @@ struct FlowLayout: Layout {
         let rows = makeRows(maxWidth: proposal.width ?? .infinity, subviews: subviews)
         let width = rows.map(\.width).max() ?? 0
         let height = rows.map(\.height).reduce(0, +) + lineSpacing * CGFloat(max(rows.count - 1, 0))
-        Self.debug?("size proposal=\(proposal.width.map { "\($0)" } ?? "nil")x\(proposal.height.map { "\($0)" } ?? "nil") rows=\(rows.map { r in r.items.map { "\($0.index):\(Int($0.size.width))x\(Int($0.size.height))" }.joined(separator: ",") }) -> \(width)x\(height)")
         return CGSize(width: width, height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var y = bounds.minY
-        Self.debug?("place bounds=\(bounds) rows=\(makeRows(maxWidth: bounds.width, subviews: subviews).map { r in r.items.map { "\($0.index):\(Int($0.size.width))x\(Int($0.size.height))" }.joined(separator: ",") })")
         for row in makeRows(maxWidth: bounds.width, subviews: subviews) {
             var x = bounds.minX
             for item in row.items {
@@ -179,7 +176,7 @@ struct ChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             if !overlay {
-                Text("build 6 · emotes \(chat.emoteCount) (\(chat.emoteSummary)) · images ok \(stats.ok) failed \(stats.failed) \(stats.lastError)")
+                Text("build 7 · emotes \(chat.emoteCount) (\(chat.emoteSummary)) · images ok \(stats.ok) failed \(stats.failed) \(stats.lastError)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
