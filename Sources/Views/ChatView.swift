@@ -189,7 +189,7 @@ struct ChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             if !overlay && statusLine {
-                Text("build 9 · sync \(chat.syncDelay.map { String(format: "%.1fs", $0) } ?? "off") · emotes \(chat.emoteCount) (\(chat.emoteSummary)) · images ok \(stats.ok) failed \(stats.failed) \(stats.lastError)")
+                Text("build 10 · sync \(chat.syncDelay.map { String(format: "%.1fs", $0) } ?? "off") · emotes \(chat.emoteCount) (\(chat.emoteSummary)) · images ok \(stats.ok) failed \(stats.failed) \(stats.lastError)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
