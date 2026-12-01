@@ -189,16 +189,19 @@ struct ChatRow: View {
 
 struct ChatView: View {
     @ObservedObject var chat: ChatClient
+    var overlay = false   // true: transparent, for drawing on top of the video
     @ObservedObject private var stats = EmoteStats.shared
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("build 5 · emotes \(chat.emoteCount) (\(chat.emoteSummary)) · images ok \(stats.ok) failed \(stats.failed) \(stats.lastError)")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 3)
+            if !overlay {
+                Text("build 5 · emotes \(chat.emoteCount) (\(chat.emoteSummary)) · images ok \(stats.ok) failed \(stats.failed) \(stats.lastError)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 3)
+            }
 
             ScrollViewReader { proxy in
                 ScrollView {
