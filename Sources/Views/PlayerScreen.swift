@@ -32,6 +32,18 @@ struct PlayerLayerView: UIViewRepresentable {
     }
 }
 
+// MARK: - Settings
+
+enum PlayerSettings {
+    /// Low Latency (Options): play closer to live. On by default.
+    static var lowLatency: Bool {
+        UserDefaults.standard.object(forKey: "player.lowLatency") as? Bool ?? true
+    }
+    /// How many of Twitch's prefetch segments to use with Low Latency. Measured on live streams:
+    /// 0 → ~8 s behind live, 1 → ~5 s, 2 → ~3–4 s but with stalls and CoreMedia errors.
+    static let prefetchCount = 1
+}
+
 // MARK: - Model
 
 @MainActor

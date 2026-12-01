@@ -66,7 +66,8 @@ actor BackupState {
     private var stitchers: [String: PlaylistStitcher] = [:]
 
     func stitch(_ text: String, key: String, source: String, adsPresent: Bool) -> String {
-        stitchers[key, default: PlaylistStitcher()].update(with: text, source: source, adsPresent: adsPresent)
+        stitchers[key, default: PlaylistStitcher()].update(with: text, source: source, adsPresent: adsPresent,
+                                                           lowLatency: PlayerSettings.lowLatency)
     }
 
     init(login: String) { self.login = login }

@@ -7,6 +7,7 @@ struct PlayerOptionsSheet: View {
     @ObservedObject var model: PlayerModel
     @AppStorage("player.videoStats") private var videoStats = false
     @AppStorage("player.adStats") private var adStats = false
+    @AppStorage("player.lowLatency") private var lowLatency = true
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -58,6 +59,16 @@ struct PlayerOptionsSheet: View {
                             Text(model.selectedCaption?.displayName ?? "Off")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
+                        }
+                    }
+                    if model.request.kind == .live {
+                        Toggle(isOn: $lowLatency) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Low Latency")
+                                Text("Plays about 5 seconds behind live instead of about 17, so chat lines up sooner. Turn off if the video pauses to load on a weak connection. Applies when the stream reloads.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                     Toggle("Video Stats", isOn: $videoStats)
