@@ -1,0 +1,244 @@
+import Foundation
+import SwiftUI
+
+enum ChatPart: Hashable {
+    case word(String)
+    case emote(url: URL, name: String)
+}
+
+struct ChatMessage: Identifiable {
+    let id = UUID()
+    let author: String
+    let color: Color
+    let parts: [ChatPart]
+    let isAction: Bool
+}
+
+extension Color {
+    init?(hex: String) {
+        var h = hex
+        if h.hasPrefix("#") { h.removeFirst() }
+        guard h.count == 6, let v = UInt32(h, radix: 16) else { return nil }
+        self.init(
+            red: Double((v >> 16) & 0xFF) / 255,
+            green: Double((v >> 8) & 0xFF) / 255,
+            blue: Double(v & 0xFF) / 255
+        )
+    }
+}
+
+/// Read-only anonymous Twitch chat over IRC-on-WebSocket.
+@MainActor
+final class ChatClient: ObservableObject {
+    @Published private(set) var messages: [ChatMessage] = []
+    @Published private(set) var status = "Connecting to chat…"
+
+    private var task: URLSessionWebSocketTask?
+    private var receiveTask: Task<Void, Never>?
+    private var flushTask: Task<Void, Never>?
+    private var buffer: [ChatMessage] = []
+    private var thirdParty: [String: URL] = [:]
+    private var channel = ""
+    private var stopped = true
+    private let maxMessages = 150
+
+    private static let fallbackColors: [Color] = [
+        .red, .orange, .green, .blue, .purple, .pink, .teal, .mint, .indigo, .cyan
+    ]
+
+    func connect(login: String, userId: String?) {
+        stop()
+        stopped = false
+        channel = login.lowercased()
+        messages = []
+        status = "Connecting to chat…"
+
+        Task { [weak self] in
+            let map = await EmoteService.shared.emotes(channelId: userId)
+            self?.thirdParty = map
+        }
+
+        open()
+
+        flushTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                self?.flush()
+            }
+        }
+    }
+
+    func stop() {
+        stopped = true
+        receiveTask?.cancel()
+        flushTask?.cancel()
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+        receiveTask = nil
+        flushTask = nil
+        buffer.removeAll()
+    }
+
+    // MARK: - Socket
+
+    private func open() {
+        guard let url = URL(string: "wss://irc-ws.chat.twitch.tv:443") else { return }
+        let t = URLSession.shared.webSocketTask(with: url)
+        task = t
+        t.resume()
+        send("CAP REQ :twitch.tv/tags twitch.tv/commands")
+        send("PASS SCHMOOPIIE")
+        send("NICK justinfan\(Int.random(in: 10_000...99_999))")
+        send("JOIN #\(channel)")
+
+        receiveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self = self, let socket = self.task else { return }
+                do {
+                    let msg = try await socket.receive()
+                    if case .string(let s) = msg { self.handle(s) }
+                } catch {
+                    if !self.stopped {
+                        self.status = "Chat disconnected. Reconnecting…"
+                        await self.reconnect()
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    private func reconnect() async {
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        if !stopped { open() }
+    }
+
+    private func send(_ text: String) {
+        task?.send(.string(text)) { _ in }
+    }
+
+    private func flush() {
+        guard !buffer.isEmpty else { return }
+        messages.append(contentsOf: buffer)
+        buffer.removeAll()
+        if messages.count > maxMessages {
+            messages.removeFirst(messages.count - maxMessages)
+        }
+    }
+
+    // MARK: - Parsing
+
+    private func handle(_ payload: String) {
+        for raw in payload.split(whereSeparator: { $0 == "\r" || $0 == "\n" }) {
+            let line = String(raw)
+            if line.hasPrefix("PING") {
+                send("PONG :tmi.twitch.tv")
+            } else if line.contains(" JOIN #") || line.contains(" ROOMSTATE ") {
+                status = "Connected. Waiting for messages…"
+            } else if line.contains(" PRIVMSG #") {
+                parsePrivmsg(line)
+            }
+        }
+    }
+
+    private func parsePrivmsg(_ raw: String) {
+        var line = Substring(raw)
+        var tags: [String: String] = [:]
+
+        if line.hasPrefix("@") {
+            guard let sp = line.firstIndex(of: " ") else { return }
+            let tagString = line[line.index(after: line.startIndex)..<sp]
+            for pair in tagString.split(separator: ";") {
+                let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                if kv.count == 2 { tags[String(kv[0])] = String(kv[1]) }
+            }
+            line = line[line.index(after: sp)...]
+        }
+
+        guard line.hasPrefix(":"), let sp1 = line.firstIndex(of: " ") else { return }
+        let prefix = line[line.index(after: line.startIndex)..<sp1]
+        let rest = line[line.index(after: sp1)...]
+        guard rest.hasPrefix("PRIVMSG"), let marker = rest.range(of: " :") else { return }
+
+        var text = String(rest[marker.upperBound...])
+        let nick = prefix.split(separator: "!").first.map(String.init) ?? ""
+
+        var isAction = false
+        if text.hasPrefix("\u{01}ACTION ") {
+            text = String(text.dropFirst(8))
+            if text.hasSuffix("\u{01}") { text.removeLast() }
+            isAction = true
+        }
+
+        let display = (tags["display-name"] ?? "")
+            .replacingOccurrences(of: "\\s", with: " ")
+        let author = display.isEmpty ? nick : display
+
+        let color: Color
+        if let hex = tags["color"], let c = Color(hex: hex) {
+            color = c
+        } else {
+            let idx = abs(author.hashValue) % Self.fallbackColors.count
+            color = Self.fallbackColors[idx]
+        }
+
+        buffer.append(ChatMessage(
+            author: author,
+            color: color,
+            parts: buildParts(text: text, emoteTag: tags["emotes"] ?? ""),
+            isAction: isAction
+        ))
+    }
+
+    private func buildParts(text: String, emoteTag: String) -> [ChatPart] {
+        // Twitch emote ranges are in unicode scalar offsets.
+        var ranges: [(start: Int, end: Int, id: String)] = []
+        if !emoteTag.isEmpty {
+            for group in emoteTag.split(separator: "/") {
+                let p = group.split(separator: ":")
+                guard p.count == 2 else { continue }
+                for r in p[1].split(separator: ",") {
+                    let be = r.split(separator: "-")
+                    if be.count == 2, let s = Int(be[0]), let e = Int(be[1]) {
+                        ranges.append((s, e, String(p[0])))
+                    }
+                }
+            }
+            ranges.sort { $0.start < $1.start }
+        }
+
+        let scalars = Array(text.unicodeScalars)
+        func slice(_ r: Range<Int>) -> String {
+            var v = String.UnicodeScalarView()
+            v.append(contentsOf: scalars[r])
+            return String(v)
+        }
+
+        var parts: [ChatPart] = []
+        func addText(_ str: String) {
+            for w in str.split(separator: " ", omittingEmptySubsequences: true) {
+                let word = String(w)
+                if let url = thirdParty[word] {
+                    parts.append(.emote(url: url, name: word))
+                } else {
+                    parts.append(.word(word))
+                }
+            }
+        }
+
+        var pos = 0
+        for r in ranges {
+            guard r.start >= pos, r.start <= r.end, r.end < scalars.count else { continue }
+            addText(slice(pos..<r.start))
+            let name = slice(r.start..<(r.end + 1))
+            if let url = URL(string: "https://static-cdn.jtvnw.net/emoticons/v2/\(r.id)/default/dark/2.0") {
+                parts.append(.emote(url: url, name: name))
+            }
+            pos = r.end + 1
+        }
+        if pos < scalars.count {
+            addText(slice(pos..<scalars.count))
+        }
+        return parts
+    }
+}
