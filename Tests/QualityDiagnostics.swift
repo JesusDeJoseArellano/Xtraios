@@ -6,6 +6,40 @@ import AVFoundation
 final class QualityDiagnostics: XCTestCase {
     func log(_ s: String) { print("DIAG: " + s) }
 
+    func test0_codecParam() async throws {
+        let variantsParam = ["avc1", "h264", "h265,h264", "hevc,avc1", "av1,h265,h264", "h264,h265,av1"]
+        var stats: [String: (hevc: Int, av1: Int, p1440: Int, ok: Int)] = [:]
+        var cursor: String?
+        var logins: [String] = []
+        for _ in 0..<6 {
+            let page = try await TwitchAPI.shared.topStreams(first: 30, after: cursor)
+            logins += page.items.map(\.login); cursor = page.cursor
+            if cursor == nil { break }
+        }
+        var printed = false
+        for login in logins.prefix(150) {
+            guard let base = try? await TwitchAPI.shared.liveMasterURL(login: login) else { continue }
+            for v in variantsParam {
+                var c = URLComponents(url: base, resolvingAgainstBaseURL: false)!
+                c.queryItems = c.queryItems!.map { $0.name == "supported_codecs" ? URLQueryItem(name: $0.name, value: v) : $0 }
+                guard let (data, resp) = try? await URLSession.shared.data(from: c.url!),
+                      (resp as? HTTPURLResponse)?.statusCode == 200,
+                      let text = String(data: data, encoding: .utf8) else { continue }
+                var e = stats[v] ?? (0, 0, 0, 0)
+                e.ok += 1
+                if text.contains("hev1") || text.contains("hvc1") { e.hevc += 1 }
+                if text.contains("av01") { e.av1 += 1 }
+                if text.contains("x1440") { e.p1440 += 1
+                    if !printed { printed = true; log("example 1440p master (\(login), param \(v)):")
+                        for l in text.components(separatedBy: "\n") where l.hasPrefix("#EXT-X-STREAM-INF") { log("  " + String(l.prefix(240))) } }
+                }
+                stats[v] = e
+            }
+        }
+        log("checked \(min(logins.count, 150)) live streams")
+        for v in variantsParam { let e = stats[v] ?? (0,0,0,0); log("param \(v): ok=\(e.ok) withHEVC=\(e.hevc) withAV1=\(e.av1) with1440p=\(e.p1440)") }
+    }
+
     func test1440p() async throws {
         // Find live streams that offer 1440p.
         var found: [(StreamItem, URL)] = []
